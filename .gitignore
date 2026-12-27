@@ -1,0 +1,27 @@
+backup.json
+dump.rdb
+worknest_backend/venv/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# Uploaded by users: private, never commit
+/worknest_backend/worknest_backend/resumes/
+/worknest_backend/worknest_backend/profile_pic/
+/worknest_backend/worknest_backend/company_pic/
+/worknest_backend/worknest_backend/media/
+
+# Local use without Docker
+/worknest_backend/worknest_backend/.venv/
+/worknest_backend/worknest_backend/local_mails/

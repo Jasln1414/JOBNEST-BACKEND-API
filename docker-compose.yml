@@ -1,0 +1,104 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: worknest_redis
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - worknest_network
+
+  django:
+    build: .
+    container_name: worknest_django
+    working_dir: /app/worknest_backend/worknest_backend
+    command: >
+      sh -c "while ! nc -z db 5432; do sleep 1; done &&
+             echo 'Running migrations...' &&
+             python manage.py migrate &&
+             echo 'Collecting static files...' &&
+             python manage.py collectstatic --noinput &&
+             echo 'Starting Django server...' &&
+             daphne -b 0.0.0.0 -p 8000 backend.asgi:application"
+    volumes:
+      - .:/app
+      - static_volume:/app/worknest_backend/staticfiles
+      - media_volume:/app/worknest_backend/media
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./worknest_backend/worknest_backend/.env
+    depends_on:
+      - redis
+      - db
+    networks:
+      - worknest_network
+
+  celery_worker:
+    build: .
+    container_name: worknest_celery_worker
+    working_dir: /app/worknest_backend/worknest_backend
+    command: >
+      sh -c "while ! nc -z db 5432; do sleep 1; done &&
+             while ! nc -z redis 6379; do sleep 1; done &&
+             echo 'Checking if Django is ready...' &&
+             while ! curl -f http://django:8000/ >/dev/null 2>&1; do sleep 5; done &&
+             echo 'Starting Celery Worker...' &&
+             celery -A backend.celery_app worker --pool=solo --loglevel=info"
+    volumes:
+      - .:/app
+    env_file:
+      - ./worknest_backend/worknest_backend/.env
+    depends_on:
+      - redis
+      - db
+      - django
+    networks:
+      - worknest_network
+
+  celery_beat:
+    build: .
+    container_name: worknest_celery_beat
+    working_dir: /app/worknest_backend/worknest_backend
+    command: >
+      sh -c "while ! nc -z db 5432; do sleep 1; done &&
+             while ! nc -z redis 6379; do sleep 1; done &&
+             echo 'Checking if Django is ready...' &&
+             while ! curl -f http://django:8000/ >/dev/null 2>&1; do sleep 5; done &&
+             echo 'Starting Celery Beat...' &&
+             celery -A backend.celery_app beat --loglevel=info"
+    volumes:
+      - .:/app
+    env_file:
+      - ./worknest_backend/worknest_backend/.env
+    depends_on:
+      - redis
+      - db
+      - django
+    networks:
+      - worknest_network
+
+  db:
+    image: postgres:15
+    container_name: worknest_db
+    environment:
+      POSTGRES_DB: worknest
+      POSTGRES_USER: myadmin
+      POSTGRES_PASSWORD: admin123
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - worknest_network
+
+volumes:
+  postgres_data:
+  redis_data:
+  static_volume:
+  media_volume:
+
+networks:
+  worknest_network:
+    driver: bridge

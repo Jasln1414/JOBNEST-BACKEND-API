@@ -1,0 +1,27 @@
+"""Who may hold a login."""
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
+
+from .models import Candidate, Employer
+
+
+def may_have_token(user):
+    """Checked by /token/ and /token/refresh/: active, and approved when an employer."""
+    if user is None or not user.is_active:
+        return False
+    if user.user_type != 'employer' or user.is_superuser:
+        return True
+    return Employer.objects.filter(user=user, is_approved_by_admin=True).exists()
+
+
+def was_used_before(user):
+    """An inactive account that was in use was blocked; it is not a sign-up waiting for its code.
+
+    is_email_verified alone cannot tell: accounts from before that flag was filled have it off.
+    """
+    return (
+        user.is_email_verified
+        or OutstandingToken.objects.filter(user=user).exists()
+        or Candidate.objects.filter(user=user, completed=True).exists()
+        or Employer.objects.filter(user=user, completed=True).exists()
+        or Employer.objects.filter(user=user, is_approved_by_admin=True).exists()
+    )
