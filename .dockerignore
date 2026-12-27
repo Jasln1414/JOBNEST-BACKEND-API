@@ -1,7 +1,7 @@
 .git
 .gitignore
 README.md
-.env
+**/.env
 .venv
 venv/
 __pycache__/
