@@ -39,6 +39,7 @@ urlpatterns = [
 
     #------------------------------------ Utility endpoints-------------------------------------#
     path('search/', views.JobSearchView.as_view(), name='job-search'),
+    path('recommended/', views.RecommendedJobsView.as_view(), name='recommended-jobs'),
     path('nearby/', views.NearbyJobsView.as_view(), name='nearby-jobs'),
     path('product-based/', views.ProductBasedJobsView.as_view(), name='product-based-jobs'),
     path('autocomplete/', views.JobAutocompleteView.as_view(), name='job-autocomplete'),

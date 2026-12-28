@@ -12,6 +12,7 @@ import logging
 import os
 
 from Empjob.models import Jobs, Question, Answer, ApplicationUpdate, ApplyedJobs, SavedJobs, Approvals
+from Empjob.search import FIELDS as SEARCH_FIELDS
 from user_account.files import ResumeLinkMixin
 from user_account.models import Employer, Candidate, Education
 
@@ -91,7 +92,7 @@ class PostJobSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Jobs
-        fields = '__all__'
+        exclude = SEARCH_FIELDS
         depth = 1
 
     def create(self, validated_data):
@@ -175,7 +176,7 @@ class JobSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Jobs
-        fields = '__all__'
+        exclude = SEARCH_FIELDS
 
     def get_is_closed(self, obj):
         return obj.is_closed
@@ -329,7 +330,7 @@ class ApplicationSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Jobs
-        fields = '__all__'
+        exclude = SEARCH_FIELDS
 
     def get_employer_name(self, obj):
         """Get the employer's full name.

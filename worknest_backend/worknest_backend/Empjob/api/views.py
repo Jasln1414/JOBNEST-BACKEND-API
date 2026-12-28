@@ -32,6 +32,8 @@ from .serializer import (
     ApprovalsSerializer, SearchSerializer, calculate_distance_km
 )
 from user_account.models import Employer, Candidate, User
+from careers.resume import own_skills
+from Empjob import search
 from Empjob.models import Jobs, Question, Answer, ApplyedJobs, SavedJobs, Approvals
 from payment.models import EmployerSubscription
 from payment.services import running_subscriptions
@@ -470,22 +472,8 @@ class StandardResultsSetPagination(PageNumberPagination):
 
 
 def apply_job_filters(queryset, params):
-    """Apply comprehensive filters including keyword search, company_type, location, mode, type, etc."""
+    """Open jobs with this title, company type, mode, type and so on. Words and places: see search.Query."""
     queryset = queryset.filter(Q(applyBefore__isnull=True) | Q(applyBefore__gte=timezone.localdate()))
-
-    # General keyword query across multiple fields
-    q = (params.get('q') or params.get('search') or '').strip()
-    if q:
-        queryset = queryset.filter(
-            Q(title__icontains=q) |
-            Q(about__icontains=q) |
-            Q(responsibility__icontains=q) |
-            Q(industry__icontains=q) |
-            Q(employer__user__full_name__icontains=q) |
-            Q(location__icontains=q) |
-            Q(city__icontains=q) |
-            Q(state__icontains=q)
-        )
 
     # Specific title filter
     title = params.get('title', '').strip()
@@ -503,16 +491,6 @@ def apply_job_filters(queryset, params):
         queryset = queryset.filter(company_type='Product-based')
     elif is_pb in ['false', '0', 'no']:
         queryset = queryset.exclude(company_type='Product-based')
-
-    # Location text filter (city, state, country, or location string)
-    loc = params.get('location', '').strip()
-    if loc:
-        queryset = queryset.filter(
-            Q(location__icontains=loc) |
-            Q(city__icontains=loc) |
-            Q(state__icontains=loc) |
-            Q(country__icontains=loc)
-        )
 
     # Job Mode (Remote, Hybrid, On Site)
     jobmode = params.get('jobmode', '').strip()
@@ -578,7 +556,7 @@ class JobSearchView(APIView):
     }
 
     def jobs(self):
-        return Jobs.objects.select_related('employer__user').filter(active=True)
+        return Jobs.objects.select_related('employer__user').filter(active=True).defer(*search.FIELDS)
 
     def get(self, request):
         params = request.query_params
@@ -597,7 +575,13 @@ class JobSearchView(APIView):
 
         sort_by = params.get('sort_by')
         paginator = self.pagination_class()
-        jobs = apply_job_filters(self.jobs(), params).order_by(*self.ORDERS.get(sort_by, self.ORDERS['latest']))
+        words = search.Query((params.get('q') or params.get('search') or '').strip())
+        place = search.Query(params.get('location', '').strip(), field='search_place')
+        jobs = place.filter(words.filter(apply_job_filters(self.jobs(), params)))
+        order = self.ORDERS.get(sort_by, self.ORDERS['latest'])
+        if words.patterns and sort_by not in self.ORDERS:
+            jobs, order = jobs.annotate(match=words.score()), ('-match', *order)
+        jobs = jobs.order_by(*order)
         if has_place:
             radius = self.default_radius if radius is None else radius
             found = jobs_near(jobs, lat, lng, radius)
@@ -612,7 +596,26 @@ class JobSearchView(APIView):
         else:
             page = paginator.paginate_queryset(jobs, request, view=self)
         serializer = SearchSerializer(page, many=True, context={'request': request})
-        return paginator.get_paginated_response(serializer.data)
+        response = paginator.get_paginated_response(serializer.data)
+        # Shown as: Showing results for "python developer"
+        response.data['corrected'] = {'search': words.correction, 'location': place.correction}
+        return response
+
+
+class RecommendedJobsView(APIView):
+    """Open jobs that ask for the skills in the candidate's profile, without the ones they applied for."""
+
+    permission_classes = [ProfileCompleted]
+    LIMIT = 6
+
+    def get(self, request):
+        candidate = Candidate.objects.filter(user=request.user).first()
+        if candidate is None:
+            return Response({'message': 'Only candidates get job suggestions.'}, status=status.HTTP_403_FORBIDDEN)
+        jobs = search.open_jobs().select_related('employer__user').exclude(applyedjobs__candidate=candidate)
+        found = search.jobs_for(own_skills(candidate), jobs, self.LIMIT)
+        data = SearchSerializer(found, many=True, context={'request': request}).data
+        return Response([{**job, 'matched_skills': item.matched_skills} for job, item in zip(data, found)])
 
 
 class NearbyJobsView(JobSearchView):
@@ -651,6 +654,14 @@ class JobAutocompleteView(APIView):
             for t in titles:
                 if t:
                     suggestions.append({'type': 'title', 'value': t})
+
+            if not titles:  # misspelled, or in another form
+                words = search.Query(query)
+                if words.patterns:
+                    found = words.filter(active_jobs).annotate(match=words.score()).order_by('-match', '-posteDate')
+                    for t in list(dict.fromkeys(found.values_list('title', flat=True)[:20]))[:5]:
+                        if t:
+                            suggestions.append({'type': 'title', 'value': t})
 
             # 2. Matching Company / Employer names
             employers = active_jobs.filter(

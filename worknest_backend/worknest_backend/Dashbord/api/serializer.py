@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from user_account.files import ResumeLinkMixin
 from user_account.models import User,Education
+from Empjob.search import FIELDS as SEARCH_FIELDS
 from Empjob.models import Candidate, Employer, Jobs
 from payment.models import Payment, EmployerSubscription, SubscriptionPlan
 from Empjob.models import ApplyedJobs
@@ -138,7 +139,7 @@ class JobsSerializer(serializers.ModelSerializer):
     """
     class Meta:
         model = Jobs
-        fields = '__all__'
+        exclude = SEARCH_FIELDS
 
 class AdminJobSerializer(serializers.ModelSerializer):
     """
@@ -149,7 +150,7 @@ class AdminJobSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Jobs
-        fields = '__all__'
+        exclude = SEARCH_FIELDS
         read_only_fields = ['posteDate', 'industry', 'employer']
 
     def get_applications_count(self, obj):

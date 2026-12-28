@@ -1,5 +1,6 @@
 from django.db.models import Q
 from rest_framework import serializers
+from Empjob.search import rebuild
 from user_account.files import ResumeLinkMixin, check_image, check_resume
 from user_account.models import User,Education,Candidate,Employer
 from django.contrib.auth.hashers import make_password
@@ -136,6 +137,7 @@ class EmployerProfileSerializer(serializers.ModelSerializer):
             # Jobs carry the company's type, so the product-based filter stays right.
             instance.employer_jobs.filter(Q(company_type=old_type) | Q(company_type__isnull=True)).update(
                 company_type=new_type)
+            rebuild(instance.employer_jobs.all())
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()

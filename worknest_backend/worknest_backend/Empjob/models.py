@@ -1,8 +1,11 @@
 from decimal import Decimal, InvalidOperation
 
+from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from user_account.models import Employer,Candidate
 from django.utils import timezone
+
+from . import search
 # Create your models here.
 
 class Jobs(models.Model):
@@ -32,6 +35,18 @@ class Jobs(models.Model):
     active = models.BooleanField(default=True)
     industry = models.CharField(blank=True, null=True)
     employer = models.ForeignKey(Employer, on_delete=models.CASCADE, related_name="employer_jobs")
+    # The words of the job for the search, see search.py
+    search_title = models.TextField(blank=True, default='', editable=False)
+    search_place = models.TextField(blank=True, default='', editable=False)
+    search_text = models.TextField(blank=True, default='', editable=False)
+
+    def save(self, *args, update_fields=None, **kwargs):
+        # Closing a job, for example, does not change its words.
+        if update_fields is None or not {'active', 'latitude', 'longitude'}.issuperset(update_fields):
+            search.fill(self)
+            if update_fields is not None:
+                update_fields = {*update_fields, *search.FIELDS}
+        super().save(*args, update_fields=update_fields, **kwargs)
 
     @property
     def is_product_based(self):
@@ -50,6 +65,8 @@ class Jobs(models.Model):
             models.Index(fields=['employer', '-active', '-posteDate'], name='jobs_of_employer'),
             models.Index(fields=['active', 'applyBefore'], name='jobs_open_until'),
             models.Index(fields=['latitude', 'longitude'], name='jobs_place'),
+            GinIndex(fields=['search_text'], name='jobs_search_text', opclasses=['gin_trgm_ops']),
+            GinIndex(fields=['search_place'], name='jobs_search_place', opclasses=['gin_trgm_ops']),
         ]
 
     @property
