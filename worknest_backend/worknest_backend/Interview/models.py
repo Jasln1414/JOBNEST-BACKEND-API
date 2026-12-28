@@ -28,6 +28,10 @@ class InterviewShedule(models.Model):
     
     class Meta:
         unique_together = ('job', 'candidate', 'date')
+        indexes = [
+            models.Index(fields=['candidate', 'active', 'date'], name='interviews_candidate'),
+            models.Index(fields=['employer', 'active', 'date'], name='interviews_employer'),
+        ]
         
     def save(self, *args, **kwargs):
         if self.active and self.pk is None:

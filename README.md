@@ -1,6 +1,6 @@
 # WorkNest backend
 
-![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white) ![Django 4.2](https://img.shields.io/badge/Django-4.2-092E20?logo=django&logoColor=white) ![PostgreSQL database](https://img.shields.io/badge/PostgreSQL-database-4169E1?logo=postgresql&logoColor=white) ![Stripe payments](https://img.shields.io/badge/Stripe-payments-635BFF?logo=stripe&logoColor=white)
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white) ![Django 5.2](https://img.shields.io/badge/Django-5.2-092E20?logo=django&logoColor=white) ![PostgreSQL database](https://img.shields.io/badge/PostgreSQL-database-4169E1?logo=postgresql&logoColor=white) ![Stripe payments](https://img.shields.io/badge/Stripe-payments-635BFF?logo=stripe&logoColor=white)
 
 The API of WorkNest, a job portal for candidates, employers and admins, built with Django and Django REST Framework.
 The website is in [JOBNEST-FRONTEND](https://github.com/Jasln1414/JOBNEST-FRONTEND), with a

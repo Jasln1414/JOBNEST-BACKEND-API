@@ -2,6 +2,7 @@
 import hashlib
 import logging
 
+from django.conf import settings
 from django.contrib import admin
 from django.http import HttpResponse
 from rest_framework import status
@@ -28,6 +29,10 @@ class TooManyAttempts(APIException):
 
 
 def _address(request):
+    if settings.CLIENT_IP_HEADER:
+        address = request.META.get('HTTP_' + settings.CLIENT_IP_HEADER.upper().replace('-', '_'))
+        if address:
+            return address
     return BaseThrottle().get_ident(request)  # respects REST_FRAMEWORK['NUM_PROXIES']
 
 

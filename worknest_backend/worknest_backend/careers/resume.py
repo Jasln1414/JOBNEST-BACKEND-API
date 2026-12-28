@@ -52,6 +52,11 @@ SKILLS = {
     'Sales': (), 'Marketing': (), 'Digital Marketing': (), 'SEO': (), 'Content Writing': (), 'Accounting': (), 'Tally': (), 'GST': (),
     'Payroll': (), 'Recruitment': (), 'Patient Care': (), 'First Aid': (), 'Medication Administration': (), 'Infection Control': (),
     'Vital Signs': (), 'Pharmacy': (), 'Phlebotomy': (), 'Laboratory Testing': (), 'Medical Records': (), 'Teaching': (),
+    'Stripe': (), 'WebSockets': ('websocket', 'web sockets'), 'JWT': ('json web token', 'json web tokens'), 'OAuth': ('oauth2',),
+    'Django Channels': (), 'Firebase': (), 'Supabase': (), 'Cloudinary': (), 'Twilio': (), 'Postman': (), 'Vite': (), 'Webpack': (),
+    'jQuery': (), 'Sass': ('scss',), 'Material UI': ('mui',), 'NestJS': ('nest.js',), 'Svelte': (), 'Jest': (), 'Pytest': (),
+    'Cypress': (), 'Playwright': (), 'GitHub Actions': (), 'Nginx': (), 'RabbitMQ': (), 'Elasticsearch': (), 'SQLite': (),
+    'SQL Server': (), 'Microservices': (), 'Scikit-learn': (), 'LangChain': (), 'LLM': ('llms', 'large language models'),
     'Data Entry': (), 'AutoCAD': (), 'SolidWorks': (), 'Microsoft Office': ('ms office',),
 }
 
@@ -62,7 +67,27 @@ def _pattern(words):
 
 
 PATTERNS = {name: _pattern((name, *others)) for name, others in SKILLS.items()}
-PATTERNS['Microsoft Excel'] = re.compile(r'\bExcel\b')  # not the verb: "I excel at teamwork"
+# Not the verb ("I excel at teamwork"), and not a file a program makes ("PDF and Excel reports").
+PATTERNS['Microsoft Excel'] = re.compile(r'(?<!PDF and )(?<!PDF or )(?<!PDF, )(?<!PDF/)\bExcel\b(?! (?:and|or) PDF| exports?\b| downloads?\b)')
+PATTERNS['Sales'] = re.compile(r'\bsales\b(?!\s+(?:reports?|data|dashboards?|charts?|pages?|tax)\b)', re.IGNORECASE)
+
+# Where a skill stands in the resume decides how much it counts.
+LISTED_WORTH = 0.5
+_PROOF = (r'(?:(?:work|professional|relevant|project)\s+)?(?:experience|history)|employment(?:\s+history)?|internships?|'
+          r'(?:(?:key|personal|academic|selected|major)\s+)?projects?|certificat(?:es?|ions?)|achievements?|volunteering')
+_CLAIM = (r'(?:(?:key|core|technical|professional|soft|other|it)\s+)*skills?(?:\s+(?:summary|set))?|summary|(?:professional|career)\s+(?:summary|objective)|'
+          r'profile|objective|about(?:\s+me)?|core\s+competenc(?:y|ies)|interests|hobbies|education|qualifications?|strengths|contact|references|declaration')
+_TOOLS = r'technologies|tech\s+stack|tools|languages'  # "Tools: Python" inside a project still belongs to the project
+_HEADING = re.compile(rf'\s*(?:(?P<proof>{_PROOF})\s*(?::|$)|(?:{_CLAIM})\s*(?::|$)|(?:{_TOOLS})\s*:?\s*$)', re.IGNORECASE)
+_INLINE_HEADING = re.compile(rf'(?<=[.;])\s+(?=(?i:{_PROOF}|{_CLAIM}):)')
+_LINKS = re.compile(r'\S+@\S+|(?:https?://|www\.)\S+|\b(?:linkedin|github|gitlab)\.com/\S*', re.IGNORECASE)
+# "No experience with Java", "I want to learn AWS": up to the end of the sentence, or a "but".
+_REST = r'(?:(?!\.(?:\s|$)|[;!]|\b(?:but|however|although|though)\b)(?:[^\n]|\n(?=[a-z])))*'
+_NOT_YET = re.compile(
+    r'\b(?:(?:no|not|never|without|lack(?:ing|s)?|little|don.?t|do not|haven.?t|have not)\b(?! only)[^.;,\n]{0,30}?'
+    r'\b(?:experience|knowledge|used?|worked|know|familiar|learned)|'
+    r'(?:want|wants|plan|plans|hope|hoping|eager|willing|ready|keen|like|love|excited)\s+to\s+learn|will\s+learn|'
+    r'(?:currently|now|still)\s+(?:learning|studying)|interested\s+in\s+learning)\b' + _REST, re.IGNORECASE)
 
 
 def own_skills(candidate):
@@ -77,6 +102,35 @@ def find_skills(text, extra=()):
             found.append(skill)
             known.add(skill.lower())
     return found
+
+
+def _is_plain_list(line):
+    parts = [part for part in re.split(r'[,|;•·/]', line) if part.strip()]
+    return len(parts) >= 3 and sum(len(part.split()) for part in parts) <= 3 * len(parts)
+
+
+def split_evidence(text):
+    """(text about jobs, projects and certificates, text that only claims something)"""
+    text = _NOT_YET.sub(' ', _LINKS.sub(' ', text))
+    lines = _INLINE_HEADING.sub('\n', text).splitlines()
+    headings = [_HEADING.match(line) for line in lines]
+    has_sections = any(match and match['proof'] for match in headings)
+    proof, claims, in_proof = [], [], False
+    for line, heading in zip(lines, headings):
+        if heading:
+            in_proof = bool(heading['proof'])
+        # A resume without clear sections: sentences count, bare lists of words do not.
+        shown = in_proof if has_sections else not heading and not _is_plain_list(line)
+        (proof if shown else claims).append(line)
+    return '\n'.join(proof), '\n'.join(claims)
+
+
+def resume_skills(text, extra=()):
+    """(all skills the resume names, those of them that no job, project or certificate mentions)"""
+    proof, claims = split_evidence(text)
+    everything = find_skills(f'{proof}\n{claims}', extra)
+    shown = {skill.lower() for skill in find_skills(proof, extra)}
+    return everything, [skill for skill in everything if skill.lower() not in shown]
 
 
 def job_text(job):
@@ -100,38 +154,50 @@ def layout_advice(text):
 
 def keyword_check(candidate, text, job=None):
     mine = own_skills(candidate)
-    in_resume = find_skills(text, mine)
+    in_resume, only_listed = resume_skills(text, mine)
     advice = layout_advice(text)
     resume_names = {skill.lower() for skill in in_resume}
     unlisted = [skill for skill in mine if skill.lower() not in resume_names]
     if unlisted:
-        advice.insert(0, f'Your profile lists {", ".join(unlisted[:6])}, but your resume does not mention them.')
+        advice.insert(0, f'Your profile lists {", ".join(unlisted[:6])}, but your resume does not show them, so they are not counted.')
 
     if job is None:
         return {
             'score': None,
-            'summary': f'We found {len(in_resume)} skills in your resume. Choose a job to see how well they match it.',
-            'matched_skills': in_resume, 'missing_skills': [], 'strengths': [],
-            'suggestions': advice,
+            'summary': f'We found {len(in_resume)} skills in your resume. {len(in_resume) - len(only_listed)} of them appear '
+                       'in a job, project or certificate. Choose a job to see how well they match it.',
+            'matched_skills': in_resume, 'weak_skills': only_listed, 'missing_skills': [], 'strengths': [],
+            'suggestions': _proof_advice(only_listed) + advice,
             'questions': _questions(in_resume[:3], []),
         }
 
     wanted = find_skills(job_text(job), mine)
-    have = resume_names | {skill.lower() for skill in mine}
-    matched = [skill for skill in wanted if skill.lower() in have]
-    missing = [skill for skill in wanted if skill.lower() not in have]
+    matched = [skill for skill in wanted if skill.lower() in resume_names]
+    missing = [skill for skill in wanted if skill.lower() not in resume_names]
+    weak = [skill for skill in matched if skill in only_listed]
+    advice = _proof_advice(weak) + advice
     if missing:
         advice.insert(0, f'If you have used {", ".join(missing[:6])}, add it with an example. Only list skills you really have.')
     if wanted:
-        score = round(100 * len(matched) / len(wanted))
-        summary = f'You have {len(matched)} of the {len(wanted)} skills this job mentions.'
+        score = int(100 * (len(matched) - len(weak) + LISTED_WORTH * len(weak)) / len(wanted) + 0.5)
+        summary = f'Your resume names {len(matched)} of the {len(wanted)} skills this job mentions.'
+        if weak:
+            summary += f' {len(weak)} of them {"is" if len(weak) == 1 else "are"} only listed, so {"it counts" if len(weak) == 1 else "they count"} half.'
     else:
         score = None
         summary = 'This job does not name specific skills, so we cannot give a score. Read its description before you apply.'
     return {
-        'score': score, 'summary': summary, 'matched_skills': matched, 'missing_skills': missing,
-        'strengths': [], 'suggestions': advice, 'questions': _questions(matched[:3] or in_resume[:2], missing[:2]),
+        'score': score, 'summary': summary, 'matched_skills': matched, 'weak_skills': weak, 'missing_skills': missing,
+        'strengths': [], 'suggestions': advice, 'questions': _questions(
+            weak[:2] + [skill for skill in matched if skill not in weak][:3 - len(weak[:2])] or in_resume[:2], missing[:2]),
     }
+
+
+def _proof_advice(skills):
+    if not skills:
+        return []
+    return [f'Your resume lists {", ".join(skills[:6])}, but no job or project shows it. '
+            'Add where you used it, or remove it if you cannot explain it in an interview.']
 
 
 def _questions(strong, weak):

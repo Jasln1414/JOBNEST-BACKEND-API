@@ -153,7 +153,7 @@ class AdminJobSerializer(serializers.ModelSerializer):
         read_only_fields = ['posteDate', 'industry', 'employer']
 
     def get_applications_count(self, obj):
-        return obj.applyedjobs_set.count()
+        return len(obj.applyedjobs_set.all())
 
     def update(self, instance, validated_data):
         """

@@ -36,6 +36,7 @@ class SkillCheck(models.Model):
 
     class Meta:
         ordering = ['-id']
+        indexes = [models.Index(fields=['candidate', '-created_at'], name='checks_newest')]
 
     def __str__(self):
         return f'{self.candidate}: {self.job_title or "general"}'

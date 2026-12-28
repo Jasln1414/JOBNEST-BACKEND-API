@@ -112,4 +112,4 @@ class InterviewTests(PortalData, TestCase):
     def test_unknown_zone_falls_back(self):
         date = datetime(2026, 12, 31, 17, tzinfo=dt_timezone.utc)
         for zone in ('Nowhere/City', '../../etc/passwd', '', None):
-            self.assertEqual(when_text(date, zone), '31 Dec 2026, 12:00 PM EST')
+            self.assertEqual(when_text(date, zone), '31 Dec 2026, 10:30 PM IST')

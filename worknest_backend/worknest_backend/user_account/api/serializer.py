@@ -1,7 +1,9 @@
+from django.db.models import Q
 from rest_framework import serializers
 from user_account.files import ResumeLinkMixin, check_image, check_resume
 from user_account.models import User,Education,Candidate,Employer
 from django.contrib.auth.hashers import make_password
+from user_account.checks import check_link, password_problem
 from .utiliti_mail import  *
 
 class UserSerializer(serializers.ModelSerializer):
@@ -51,6 +53,13 @@ class CandidateRegisterSerializer(serializers.ModelSerializer):
             'password':{'write_only':True,
                         'required':True}
         }
+
+    def validate(self, data):
+        problem = password_problem(data['password'], User(full_name=data.get('full_name'), email=data.get('email')))
+        if problem:
+            raise serializers.ValidationError({'password': problem})
+        return data
+
     def create(self, validated_data):
         password = validated_data.pop('password', None)
         instance = self.Meta.model(**validated_data)
@@ -63,7 +72,7 @@ class CandidateRegisterSerializer(serializers.ModelSerializer):
            
                 
             return instance
-class EmployerRegisterSerializer(serializers.ModelSerializer):
+class EmployerRegisterSerializer(CandidateRegisterSerializer):
     
     class Meta(CandidateRegisterSerializer.Meta):
         fields=CandidateRegisterSerializer.Meta.fields
@@ -92,6 +101,12 @@ class EducationSerializer(serializers.ModelSerializer):
         fields = ['education', 'college', 'specilization', 'completed', 'mark']
 
 class CandidateProfileSerializer(ResumeLinkMixin, serializers.ModelSerializer):
+    def validate_linkedin(self, value):
+        return check_link(value)
+
+    def validate_github(self, value):
+        return check_link(value)
+
     def validate_resume(self, value):
         return check_resume(value)
 
@@ -103,52 +118,25 @@ class CandidateProfileSerializer(ResumeLinkMixin, serializers.ModelSerializer):
         model = Candidate
         fields = ['phone','place', 'dob', 'Gender', 'profile_pic', 'skills', 'resume', 'linkedin', 'github']
 
-    def update(self, instance, validated_data):
-    
-        # Update candidate instance with other validated data
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-
-        instance.completed = True
-        instance.save()
-
-        return instance
-
 class EmployerProfileSerializer(serializers.ModelSerializer):
+    def validate_website_link(self, value):
+        return check_link(value)
+
     def validate_profile_pic(self, value):
         return check_image(value)
 
     class Meta:
         model = Employer
         exclude = ('user',)
-        read_only_fields = ('is_verified', 'is_approved_by_admin')
+        read_only_fields = ('is_verified', 'is_approved_by_admin', 'completed')
     
     def update(self, instance, validated_data):
+        old_type, new_type = instance.company_type, validated_data.get('company_type')
+        if new_type and new_type != old_type:
+            # Jobs carry the company's type, so the product-based filter stays right.
+            instance.employer_jobs.filter(Q(company_type=old_type) | Q(company_type__isnull=True)).update(
+                company_type=new_type)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
         return instance
-
-
-
-class ResetPasswordSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(max_length=128)
-
-    class Meta:
-        model = User
-        fields = ['password']
-
-    def update(self, instance, validated_data):
-        password = validated_data.get('password')
-        id=validated_data.get('id')
-        try:
-            if password & id:
-                instance.set_password(password)
-                instance.save()
-        except Exception as e:
-            print("error",e)
-        
-        return instance
-    
-
-

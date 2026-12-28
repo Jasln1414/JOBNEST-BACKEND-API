@@ -21,6 +21,9 @@ class ChatRoom(models.Model):
         help_text="Timestamp when the chat room was created."
     )
 
+    class Meta:
+        indexes = [models.Index(fields=['candidate', 'employer'], name='rooms_of_two_people')]
+
 
     def __str__(self):
         """String representation of the chat room."""
@@ -76,6 +79,12 @@ class ChatMessage(models.Model):
 
     se_id= models.IntegerField(null=True,blank=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['chatroom', 'timestamp', 'id'], name='messages_in_order'),
+            models.Index(fields=['chatroom'], condition=models.Q(is_read=False), name='messages_unread'),
+        ]
+
     def __str__(self):
         try:
             return f"{self.sendername} in {self.chatroom}: {self.message or 'Media message'}"
@@ -93,6 +102,10 @@ class Notifications(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', '-created_at'], name='notifications_newest'),
+            models.Index(fields=['user'], condition=models.Q(is_read=False), name='notifications_unread'),
+        ]
     def mark_as_read(self):
         self.is_read = True
         self.save(update_fields=['is_read'])

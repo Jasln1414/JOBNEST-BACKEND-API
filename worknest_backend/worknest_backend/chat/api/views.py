@@ -60,7 +60,7 @@ class ChatMessagesAPIView(APIView):
             return Response(serializer.data, status=status.HTTP_200_OK)
 
         except Exception as e:
-            return Response({'error': str(e)}, status=status.HTTP_404_NOT_FOUND)
+            return Response({'error': 'Chat not found'}, status=status.HTTP_404_NOT_FOUND)
 
 
 class ChatsView(APIView):
@@ -163,14 +163,20 @@ class MediaUploadView(generics.CreateAPIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-            content_type = file.content_type
+            content_type = file.content_type or ''
+            limit = 5 if content_type.startswith('image/') else 50
+            if file.size > limit * 1024 * 1024:
+                return Response({"error": f"The file must be smaller than {limit} MB"},
+                                status=status.HTTP_400_BAD_REQUEST)
             if content_type.startswith('image/'):
-                upload_result = cloudinary.uploader.upload(file)
+                upload_result = cloudinary.uploader.upload(
+                    file, resource_type='image', allowed_formats=['jpg', 'png', 'gif', 'webp'])
                 file_url = upload_result.get('secure_url')
             elif content_type.startswith('video/'):
                 upload_result = cloudinary.uploader.upload_large(
                     file,
-                    resource_type="video"
+                    resource_type="video",
+                    allowed_formats=['mp4', 'webm', 'mov']
                 )
                 file_url = upload_result.get('secure_url')
             else:

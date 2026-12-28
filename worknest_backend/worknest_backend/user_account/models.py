@@ -88,6 +88,12 @@ class Education(models.Model):
     mark = models.FloatField(blank=True, null=True)
 
 class Employer(models.Model):
+    COMPANY_TYPES = (
+        ("Product-based", "Product-based"),
+        ("Service-based", "Service-based"),
+        ("Startup", "Startup"),
+        ("Enterprise", "Enterprise"),
+    )
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     completed = models.BooleanField(default=False)
     phone = models.BigIntegerField(null=True, blank=True)
@@ -97,7 +103,7 @@ class Employer(models.Model):
     about = models.TextField(blank=True, null=True)
     website_link = models.TextField(blank=True, null=True)
     industry = models.TextField(blank=True, null=True)
-    company_type = models.CharField(max_length=50, default='Product-based', blank=True, null=True)
+    company_type = models.CharField(max_length=50, choices=COMPANY_TYPES, blank=True, null=True)
     latitude = models.FloatField(blank=True, null=True)
     longitude = models.FloatField(blank=True, null=True)
     is_verified = models.BooleanField(default=False) 

@@ -26,6 +26,9 @@ class Payment(models.Model):
     
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        indexes = [models.Index(fields=['employer', 'status', '-created_at'], name='payments_of_employer')]
+
     def __str__(self):
         return f"Payment {self.transaction_id} - {self.status}"
 
@@ -73,6 +76,12 @@ class EmployerSubscription(models.Model):
     end_date = models.DateTimeField(null=True, blank=True)
     job_limit = models.PositiveIntegerField(default=0)  
     subscribed_job = models.PositiveIntegerField(default=0)  
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['employer', 'status', '-end_date'], name='plans_of_employer'),
+            models.Index(fields=['status', 'end_date'], name='plans_running_until'),
+        ]
 
     def __str__(self):
         return f"{self.employer} - {self.plan.name} ({self.status})"

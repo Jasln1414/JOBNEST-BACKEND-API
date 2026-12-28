@@ -1,6 +1,6 @@
 """Who may hold a login, and who may use the site with it."""
 from rest_framework.permissions import IsAuthenticated
-from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 
 from .models import Candidate, Employer
 
@@ -26,6 +26,13 @@ class ProfileCompleted(IsAuthenticated):
         if user.is_superuser or profile is None:
             return True
         return profile.objects.filter(user=user, completed=True).exists()
+
+
+def end_logins(user):
+    """Sign the user out everywhere, for example after a password reset."""
+    BlacklistedToken.objects.bulk_create(
+        [BlacklistedToken(token=token) for token in
+         OutstandingToken.objects.filter(user=user, blacklistedtoken__isnull=True)], ignore_conflicts=True)
 
 
 def was_used_before(user):

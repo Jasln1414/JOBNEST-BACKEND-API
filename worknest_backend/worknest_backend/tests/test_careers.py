@@ -13,7 +13,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from careers import ai
 from careers.models import CandidateSubscription, SkillCheck
-from careers.resume import find_skills
+from careers.resume import find_skills, keyword_check, resume_skills
 from .base import PortalData
 
 RESUME = ('cand1 cand1@example.com +91 98765 43210 linkedin.com/in/secret-person Experience: built a shop with Django and React.js. '
@@ -44,6 +44,43 @@ class SkillWordsTests(SimpleTestCase):
         self.assertEqual(find_skills('digital scrummage, javanese, I excel at teamwork'), ['Teamwork'])
         self.assertEqual(find_skills('MS Excel'), ['Microsoft Excel'])
         self.assertEqual(find_skills('We use Odoo daily', ['Odoo', 'SAP']), ['Odoo'])
+        self.assertEqual(find_skills('Dashboard with PDF and Excel sales reports'), [])
+        self.assertEqual(find_skills('Excel, sales and JSON Web Tokens over web sockets'), ['Microsoft Excel', 'Sales', 'WebSockets', 'JWT'])
+
+
+class ClaimedSkillsTests(SimpleTestCase):
+    """Software cannot prove a skill, but a claim without support must not look like a match."""
+    PERSON = 'Jane Doe\njane@example.com github.com/jane\n'
+    WORK = 'Experience\nShop assistant, 2 years. Helped customers and kept shelves tidy.\n'
+
+    def score(self, resume, job, profile=''):
+        result = keyword_check(SimpleNamespace(skills=profile), self.PERSON + resume,
+                               SimpleNamespace(title='Job', about=job, responsibility=''))
+        return result['score'], result['weak_skills'], result['missing_skills']
+
+    def test_profile_only_skills_do_not_count(self):
+        self.assertEqual(self.score(self.WORK, 'Java and AWS', profile='Java, AWS'), (0, [], ['Java', 'AWS']))
+
+    def test_only_listed_skills_count_half(self):
+        for listed in ('Skills\nJava, AWS\n', 'Skills: Java, AWS\n', 'TECHNICAL SKILLS\nTools: Java,\nAWS\n',
+                       'I am friendly.  Skills: Java, AWS\n', 'Tools\nJava, AWS\n'):
+            self.assertEqual(self.score(self.WORK + listed, 'Java and AWS'), (50, ['Java', 'AWS'], []), listed)
+            self.assertEqual(self.score(listed + self.WORK, 'Java and AWS'), (50, ['Java', 'AWS'], []), listed)
+
+    def test_used_skills_count_fully(self):
+        for used in ('Projects\nBooking site, Java and AWS\n', 'Projects\nBooking site\nTools: Java, AWS\n', 'Work Experience:\nBuilt a Java service on AWS.\nSkills\nJava, AWS\n',
+                     'I built a booking site in Java and moved it to AWS last year.\n'):
+            self.assertEqual(self.score(used, 'Java and AWS'), (100, [], []), used)
+
+    def test_not_yet_learned_does_not_count(self):
+        for words in ('I have no experience with Java or AWS.', 'I have not used Java. I want to learn AWS.',
+                      'Currently learning Java\nand AWS.', "I don't know Java, and I am eager to learn AWS"):
+            self.assertEqual(self.score('Projects\n' + words, 'Java and AWS'), (0, [], ['Java', 'AWS']), words)
+        self.assertEqual(self.score('Projects\nNo experience with AWS, but built a shop in Java.', 'Java and AWS'), (50, [], ['AWS']))
+        self.assertEqual(self.score('Projects\nNot only used Java but also AWS. Machine learning app.', 'Java, AWS, Machine Learning'), (100, [], []))
+
+    def test_links_are_not_skills(self):
+        self.assertEqual(resume_skills('Projects\nCode: github.com/jane/python-app https://x.io/java')[0], [])
 
 
 @override_settings(STORAGES={'default': {'BACKEND': 'django.core.files.storage.InMemoryStorage'},
@@ -63,7 +100,8 @@ class SkillCheckTests(PortalData, TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         check = response.data['check']
         self.assertEqual((check['score'], check['matched_skills'], check['missing_skills'], check['used_ai']),
-                         (50, ['Django', 'PostgreSQL'], ['Docker', 'Kubernetes'], False))
+                         (38, ['Django', 'PostgreSQL'], ['Docker', 'Kubernetes'], False))
+        self.assertEqual(check['weak_skills'], ['PostgreSQL'])
         self.assertTrue(check['questions'])
         self.assertIsNone(self.check().data['check']['score'])
 
@@ -119,7 +157,7 @@ class SkillCheckTests(PortalData, TestCase):
                 create.configure_mock(**result)
                 response = self.check(job_id=self.job.id, use_ai=True)
                 self.assertEqual((response.status_code, response.data['check']['used_ai'], response.data['check']['score']),
-                                 (201, False, 50))
+                                 (201, False, 38))
 
 
 class StripePlanTests(PortalData, TestCase):

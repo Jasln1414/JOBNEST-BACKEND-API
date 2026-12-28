@@ -142,9 +142,8 @@ class CandidateListView(APIView):
 
     def get(self, request):
         logger.info("Fetching all candidates...")
-        candidates = Candidate.objects.all()
+        candidates = Candidate.objects.select_related('user').order_by('-id')
         serializer = CandidateSerializer(candidates, many=True)
-        logger.debug(f"Serialized candidates: {serializer.data}")
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 class EmployerListView(APIView):
@@ -155,9 +154,8 @@ class EmployerListView(APIView):
 
     def get(self, request):
         logger.info("Fetching all employers...")
-        employers = Employer.objects.all()
+        employers = Employer.objects.select_related('user').order_by('-id')
         serializer = EmployerSerializer(employers, many=True)
-        logger.debug(f"Serialized employers: {serializer.data}")
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 class CandidateView(APIView):
@@ -171,7 +169,6 @@ class CandidateView(APIView):
         try:
             candidate = Candidate.objects.get(id=id)
             serializer = CandidateDetailSerializer(candidate)
-            logger.debug(f"Serialized candidate: {serializer.data}")
             return Response(serializer.data, status=status.HTTP_200_OK)
         except Candidate.DoesNotExist:
             logger.error(f"Candidate with id {id} not found")
@@ -197,7 +194,7 @@ class CandidateAppliedJobsView(APIView):
     def get(self, request, id):
         try:
             candidate = Candidate.objects.get(id=id)
-            applied_jobs = ApplyedJobs.objects.filter(candidate=candidate)
+            applied_jobs = ApplyedJobs.objects.filter(candidate=candidate).select_related('job__employer__user').order_by('-applyed_on', '-id')
             serializer = ApplyedJobSerializer(applied_jobs, many=True)
             return Response(serializer.data, status=status.HTTP_200_OK)
         except Candidate.DoesNotExist:
@@ -214,7 +211,6 @@ class EmployerView(APIView):
         try:
             employer = Employer.objects.get(id=id)
             serializer = EmployerDetailsSerializer(employer)
-            logger.debug(f"Serialized employer: {serializer.data}")
             return Response(serializer.data, status=status.HTTP_200_OK)
         except Employer.DoesNotExist:
             logger.error(f"Employer with id {id} not found")
@@ -313,17 +309,17 @@ class ApplicationStatsView(APIView):
 
     def get(self, request):
         application_stats = Jobs.objects.annotate(
-            application_count=Count('jobapplication')
+            application_count=Count('applyedjobs')
         ).filter(
             application_count__gt=0
         ).values(
-            'id', 'title', 'application_count', 'company_name'
+            'id', 'title', 'application_count', 'employer__user__full_name'
         ).order_by('-application_count')[:10]
 
         result = [{
             'job_id': item['id'],
             'job_title': item['title'],
-            'company_name': item['company_name'],
+            'company_name': item['employer__user__full_name'],
             'application_count': item['application_count']
         } for item in application_stats]
 

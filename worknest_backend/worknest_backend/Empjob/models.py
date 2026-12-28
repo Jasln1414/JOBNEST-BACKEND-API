@@ -6,27 +6,20 @@ from django.utils import timezone
 # Create your models here.
 
 class Jobs(models.Model):
-    COMPANY_TYPE_CHOICES = (
-        ("Product-based", "Product-based"),
-        ("Service-based", "Service-based"),
-        ("Startup", "Startup"),
-        ("Enterprise", "Enterprise"),
-    )
+    COMPANY_TYPE_CHOICES = Employer.COMPANY_TYPES
 
     title = models.CharField(max_length=60, blank=True, null=True)
     location = models.CharField(max_length=100, blank=True, null=True)
-    latitude = models.FloatField(blank=True, null=True, db_index=True)
-    longitude = models.FloatField(blank=True, null=True, db_index=True)
+    latitude = models.FloatField(blank=True, null=True)
+    longitude = models.FloatField(blank=True, null=True)
     city = models.CharField(max_length=100, blank=True, null=True, db_index=True)
     state = models.CharField(max_length=100, blank=True, null=True)
     country = models.CharField(max_length=100, blank=True, null=True, default="India")
     company_type = models.CharField(
         max_length=50,
         choices=COMPANY_TYPE_CHOICES,
-        default="Product-based",
         blank=True,
-        null=True,
-        db_index=True
+        null=True
     )
     lpa = models.CharField(max_length=20, blank=True, null=True)
     jobtype = models.CharField(max_length=30, blank=True, null=True)
@@ -52,12 +45,17 @@ class Jobs(models.Model):
     class Meta:
         indexes = [
             models.Index(fields=['employer', 'title']),
+            models.Index(fields=['active', '-posteDate', '-id'], name='jobs_open_newest'),
+            models.Index(fields=['company_type', 'active', '-posteDate'], name='jobs_type_newest'),
+            models.Index(fields=['employer', '-active', '-posteDate'], name='jobs_of_employer'),
+            models.Index(fields=['active', 'applyBefore'], name='jobs_open_until'),
+            models.Index(fields=['latitude', 'longitude'], name='jobs_place'),
         ]
 
     @property
     def is_closed(self):
         """Check if job is expired and deactivate automatically."""
-        if self.applyBefore and self.applyBefore < timezone.now().date():
+        if self.applyBefore and self.applyBefore < timezone.localdate():
             if self.active:  
                 self.active = False
                 self.save(update_fields=['active'])
@@ -100,6 +98,9 @@ class ApplyedJobs(models.Model):
 
     class Meta:
         unique_together = ('candidate', 'job')  
+        indexes = [
+            models.Index(fields=['candidate', '-applyed_on', '-id'], name='applications_newest'),
+        ]
 
     def __str__(self):
         return f"{self.candidate} - {self.job}"
@@ -130,6 +131,7 @@ class ApplicationUpdate(models.Model):
 
     class Meta:
         ordering = ['created_at', 'id']
+        indexes = [models.Index(fields=['application', 'created_at', 'id'], name='updates_in_order')]
 
     def __str__(self):
         return f"{self.application}: {self.status}"

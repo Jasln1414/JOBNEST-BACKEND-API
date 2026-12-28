@@ -106,7 +106,7 @@ class PostJobSerializer(serializers.ModelSerializer):
         questions_data = validated_data.pop('questions', [])
         employer = self.context['employer']
         if not validated_data.get('company_type'):
-            validated_data['company_type'] = getattr(employer, 'company_type', 'Product-based') or 'Product-based'
+            validated_data['company_type'] = employer.company_type or None
         job = Jobs.objects.create(employer=employer, **validated_data)
 
         for question_data in questions_data:
@@ -149,6 +149,14 @@ class EmployerSerializer(serializers.ModelSerializer):
                 return request.build_absolute_uri(obj.profile_pic.url)
             return f"{self.context.get('MEDIA_URL', '')}{obj.profile_pic.url}"
         return None
+
+
+class PublicEmployerSerializer(EmployerSerializer):
+    """For pages that need no login: the company, without its email, phone or street address."""
+
+    class Meta(EmployerSerializer.Meta):
+        fields = [name for name in EmployerSerializer.Meta.fields
+                  if name not in ('user_email', 'phone', 'address', 'latitude', 'longitude')]
 
 
 class JobSerializer(serializers.ModelSerializer):
@@ -207,7 +215,7 @@ class JobSerializer(serializers.ModelSerializer):
         Returns:
             int: Count of applications.
         """
-        return obj.applyedjobs_set.count()
+        return len(obj.applyedjobs_set.all())  # uses the prefetched rows
 
     def get_can_edit(self, obj):
         """Determine if the current user can edit the job.
@@ -258,7 +266,7 @@ class CandidateSerializer(ResumeLinkMixin, serializers.ModelSerializer):
         Returns:
             list: Serialized education data.
         """
-        educations = Education.objects.filter(user=obj.user)
+        educations = obj.user.education.all()
         return EducationSerializer(educations, many=True).data
 
 
@@ -303,8 +311,8 @@ class ApplyedForJobsSerializer(serializers.ModelSerializer):
         Returns:
             list: Serialized answer data.
         """
-        answers = Answer.objects.filter(candidate=obj.candidate,
-                                       question__job=obj.job).select_related('question').order_by('question_id')
+        answers = [answer for question in obj.job.questions.all() for answer in question.answers.all()
+                   if answer.candidate_id == obj.candidate_id]
         return AnswerSerializer(answers, many=True, context=self.context).data
 
 
@@ -429,8 +437,7 @@ class ApplyedJobSerializer(serializers.ModelSerializer):
         Returns:
             str: Candidate's full name.
         """
-        candidate = Candidate.objects.get(id=obj.candidate_id)
-        return candidate.user.full_name
+        return obj.candidate.user.full_name
 
 
 class ApprovalsSerializer(serializers.ModelSerializer):
@@ -460,7 +467,7 @@ class SearchSerializer(serializers.ModelSerializer):
     Includes employer name and profile picture URL with fallback logic.
     """
 
-    employer = EmployerSerializer(read_only=True)
+    employer = PublicEmployerSerializer(read_only=True)
     employer_name = serializers.SerializerMethodField()
     profile_pic = serializers.SerializerMethodField()
     is_product_based = serializers.SerializerMethodField()

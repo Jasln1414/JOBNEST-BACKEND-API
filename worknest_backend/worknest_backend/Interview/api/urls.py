@@ -8,8 +8,6 @@ urlpatterns = [
     path('status/<int:interview_id>/', views.InterviewStatusView.as_view(), name='status'),
     path('link/<int:interview_id>/', views.InterviewLinkSend.as_view(), name='status'),
     
-    path('test/', views.testView, name='test'),
-
     path('room/<int:interview_id>/', views.InterviewRoomView.as_view(), name='interview-room'),
     path('interviewjoinstatus/<int:interview_id>/',views.InterviewJoinStatus.as_view(), name='status'),
 

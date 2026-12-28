@@ -53,3 +53,6 @@ COPY . .
 RUN mkdir -p /app/worknest_backend/staticfiles /app/worknest_backend/media
 
 EXPOSE 8000
+
+# docker-compose.yml uses its own commands instead.
+CMD ["bash", "/app/worknest_backend/worknest_backend/start.sh"]

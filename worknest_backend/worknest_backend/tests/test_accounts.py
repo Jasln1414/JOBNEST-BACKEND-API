@@ -107,7 +107,9 @@ class AccountTests(PortalData, TestCase):
         self.employer.is_approved_by_admin = False
         self.employer.save()
         response = self.api(self.emp_user).post(
-            URL + 'user/emp_profile_creation/', {'is_approved_by_admin': True, 'industry': 'IT'}, format='json')
+            URL + 'user/emp_profile_creation/', {
+                'is_approved_by_admin': True, 'industry': 'IT', 'company_type': 'Startup', 'phone': '9876543210',
+                'headquarters': 'Kochi', 'address': 'MG Road', 'about': 'Software'}, format='json')
         self.assertEqual(response.status_code, 200)
         self.employer.refresh_from_db()
         self.assertEqual(self.employer.industry, 'IT')

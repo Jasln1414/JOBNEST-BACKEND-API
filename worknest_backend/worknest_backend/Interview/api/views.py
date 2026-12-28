@@ -1,9 +1,7 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
-from modulefinder import test
 from django.utils import timezone
 from django.conf import settings
-from django.http import HttpResponse
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -120,6 +118,7 @@ class getShedulesView(APIView):
                 schedules = InterviewShedule.objects.filter(employer=employer, active=True)
 
             logger.info(f"Fetched {schedules.count()} active schedules for user {user}")
+            schedules = schedules.select_related('job', 'candidate__user', 'employer__user').order_by('date', 'id')
             serializer = InterviewSheduleSerializer(schedules, many=True)
             return Response(serializer.data, status=status.HTTP_200_OK)
         except (Candidate.DoesNotExist, Employer.DoesNotExist):
@@ -363,6 +362,3 @@ class InterviewLinkSend(APIView):
                         status=status.HTTP_200_OK)
 
 
-def testView(request):
-    test.delay()
-    return HttpResponse("Done")

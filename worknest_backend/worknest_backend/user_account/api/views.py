@@ -14,7 +14,8 @@ from Empjob.models import *
 from django.contrib.auth import authenticate
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
-from user_account.access import was_used_before
+from user_account.access import end_logins, was_used_before
+from user_account.checks import CANDIDATE_NEEDS, EDUCATION_NEEDS, EMPLOYER_NEEDS, missing_fields, password_problem
 from user_account.limits import LoginLimit, MailLimit
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from google.oauth2 import id_token # type: ignore
@@ -70,8 +71,16 @@ def save_with_files(serializer, *file_fields):
     return saved
 
 
+def not_complete(names):
+    return Response({"status": "error", "message": f"Please fill in: {', '.join(names)}."},
+                    status=status.HTTP_400_BAD_REQUEST)
+
+
 def save_candidate_profile(candidate, data):
-    """Returns (serializer, None) or (None, error response). Fields that were not sent stay as they are."""
+    """Returns (serializer, None) or (None, error response). Fields that were not sent stay as they are.
+
+    A new profile must have everything that is needed; until then nothing is saved.
+    """
     serializer = CandidateProfileSerializer(candidate, data=data, partial=True)
     sent = {name: data[name] or None for name in EDUCATION_FIELDS if name in data}
     education = Education.objects.filter(user=candidate.user).first() or Education(user=candidate.user)
@@ -80,6 +89,15 @@ def save_candidate_profile(candidate, data):
         return None, form_errors(serializer.errors)
     if not education_serializer.is_valid():
         return None, form_errors(education_serializer.errors)
+    if not candidate.completed:
+        # On copies, so a refused form changes nothing.
+        filled = Candidate(**{name: serializer.validated_data.get(name, getattr(candidate, name)) for name in CANDIDATE_NEEDS})
+        studied = Education(**{name: education_serializer.validated_data.get(name, getattr(education, name))
+                               for name in EDUCATION_NEEDS})
+        missing = missing_fields(filled, CANDIDATE_NEEDS) + missing_fields(studied, EDUCATION_NEEDS)
+        if missing:
+            return None, not_complete(missing)
+        candidate.completed = True
     with transaction.atomic():
         save_with_files(serializer, 'profile_pic', 'resume')
         education_serializer.save()
@@ -106,8 +124,7 @@ class EmployerRegisterView(MailLimit, APIView):
         # Validate serializer data
         serializer = EmployerRegisterSerializer(data=request.data)
         if not serializer.is_valid():
-            return Response({"message": "Validation error", "errors": serializer.errors},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return form_errors(serializer.errors)
 
         try:
             # Save user with inactive status
@@ -256,7 +273,7 @@ class EmployerProfileUpdateView(APIView):
             logger.info(f"Found employer ID: {employer.id}")
 
             # Update fields
-            names = ('phone', 'industry', 'headquarters', 'address', 'about', 'website_link')
+            names = ('phone', 'industry', 'company_type', 'headquarters', 'address', 'about', 'website_link')
             changes = {name: request.data[name] for name in names if name in request.data}
             if changes.get('phone') == '':
                 changes['phone'] = None
@@ -266,8 +283,9 @@ class EmployerProfileUpdateView(APIView):
             if not serializer.is_valid():
                 return form_errors(serializer.errors)
             employer = save_with_files(serializer, 'profile_pic')
-            employer.completed = True
-            employer.save()
+            if not employer.completed and not missing_fields(employer, EMPLOYER_NEEDS):
+                employer.completed = True
+                employer.save()
             logger.info(f"Profile saved for employer ID: {employer.id}, completed: {employer.completed}")
 
             serializer = EmployerSerializer(employer, context={'request': request})
@@ -300,11 +318,13 @@ class EmployerProfileCreatView(APIView):
         employer,created = Employer.objects.get_or_create(user=user)
         serializer = EmployerProfileSerializer(employer,data=request.data, partial=True)
         if serializer.is_valid():
-           
+            filled = Employer(**{name: serializer.validated_data.get(name, getattr(employer, name)) for name in EMPLOYER_NEEDS})
+            missing = missing_fields(filled, EMPLOYER_NEEDS)
+            if missing:
+                return not_complete(missing)
             employer.is_verified=True 
             employer.completed=True
             save_with_files(serializer, 'profile_pic')
-            employer.save()
            
            
             
@@ -380,7 +400,7 @@ class CandidateRegisterView(MailLimit, APIView):
             except Exception as e:
                 return Response({'error': 'Internal Server Error'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         else:
-            return Response({"message": "error"}, status=status.HTTP_400_BAD_REQUEST)
+            return form_errors(serializer.errors)
 
 class CandidateLoginView(LoginLimit, APIView):
     """Handle candidate login and JWT token generation."""
@@ -463,6 +483,8 @@ class AuthEmployerView(APIView):
             user_info = id_token.verify_oauth2_token(
                 credential, google_request, GOOGLE_AUTH_API, clock_skew_in_seconds=GOOGLE_CLOCK_SKEW
             )
+            if user_info.get('email_verified') is not True:
+                raise ValueError('Google has not verified this email address')
             email = user_info.get('email')
             if not email:
                 logger.error("No email in Google token")
@@ -488,7 +510,7 @@ class AuthEmployerView(APIView):
             user, created = User.objects.get_or_create(
                 email=email,
                 defaults={
-                    'full_name': user_info.get('name', ''),
+                    'full_name': (user_info.get('name') or email.split('@')[0])[:50],
                     'user_type': 'employer',
                     'is_active': True,
                     'is_email_verified': True,
@@ -575,6 +597,8 @@ class AuthCandidateView(APIView):
             user_info = id_token.verify_oauth2_token(
                 request.data['client_id'], google_request, GOOGLE_AUTH_API, clock_skew_in_seconds=GOOGLE_CLOCK_SKEW
             )
+            if user_info.get('email_verified') is not True:
+                raise ValueError('Google has not verified this email address')
             email = user_info['email']
         except Exception as e:
             logger.warning("Google sign-in refused: %s", e)
@@ -582,7 +606,7 @@ class AuthCandidateView(APIView):
 
         if not User.objects.filter(email=email).exists():
             user = User.objects.create(
-                full_name=user_info['name'],
+                full_name=(user_info.get('name') or email.split('@')[0])[:50],
                 email=email,
                 user_type='candidate',
                 is_active=True,
@@ -688,11 +712,15 @@ class ResetPassword(APIView):
 
         try:
             user = User.objects.get(email=email)
+            weak = password_problem(password, user)
+            if weak:
+                return Response({"error": weak}, status=status.HTTP_400_BAD_REQUEST)
             if not user.is_active or not otp_codes.use_reset_token(user, request.data.get('reset_token')):
                 return Response({"error": "Invalid or expired reset token. Please request a new OTP."},
                                 status=status.HTTP_400_BAD_REQUEST)
             user.set_password(password)
             user.save()
+            end_logins(user)
             logger.info(f"Password reset successfully for user: {email}.")
             return Response({"message": "Password reset successfully."}, status=status.HTTP_200_OK)
         except User.DoesNotExist:

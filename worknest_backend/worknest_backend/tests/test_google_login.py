@@ -17,7 +17,7 @@ VERIFY = 'user_account.api.views.id_token.verify_oauth2_token'
 
 class GoogleLoginTests(PortalData, TestCase):
     def login(self, role, email):
-        info = {'email': email, 'name': 'New Person', 'picture': 'https://example.com/me.png'}
+        info = {'email': email, 'email_verified': True, 'name': 'New Person', 'picture': 'https://example.com/me.png'}
         with mock.patch(VERIFY, return_value=info) as verify:
             response = self.api().post(f'/api/account/auth/{role}/', {'client_id': 'x'}, format='json')
         self.audience = verify.call_args.args[2]
@@ -55,7 +55,7 @@ class GoogleLoginTests(PortalData, TestCase):
                 .sign(private, hashes.SHA256())).public_bytes(serialization.Encoding.PEM).decode()
         for seconds, expected in ((5, 200), (300, 400)):
             made = int(time.time()) + seconds
-            token = jwt.encode({'iss': 'https://accounts.google.com', 'aud': 'our-id', 'email': 'slow@example.com', 'name': 'Slow Clock',
+            token = jwt.encode({'iss': 'https://accounts.google.com', 'aud': 'our-id', 'email': 'slow@example.com', 'email_verified': True, 'name': 'Slow Clock',
                                 'iat': made, 'exp': made + 3600}, private, algorithm='RS256', headers={'kid': 'k'})
             with self.settings(GOOGLE_CLIENT_ID='our-id'), mock.patch('google.oauth2.id_token._fetch_certs', return_value={'k': cert}):
                 response = self.api().post('/api/account/auth/candidate/', {'client_id': token}, format='json')

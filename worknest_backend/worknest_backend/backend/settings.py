@@ -35,11 +35,13 @@ DEBUG = config('DEBUG', default=False, cast=bool)  # never on for a public serve
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1,django', cast=Csv())
 
 REDIS_HOST = config('REDIS_HOST', default='redis')
+# Hosting services give one address that includes the password, without a database number.
+REDIS_URL = config('REDIS_URL', default=f'redis://{REDIS_HOST}:6379').rstrip('/')
 
 # Celery Configuration
 CELERY = {
-    'broker_url': f'redis://{REDIS_HOST}:6379/0',
-    'result_backend': f'redis://{REDIS_HOST}:6379/0',
+    'broker_url': f'{REDIS_URL}/0',
+    'result_backend': f'{REDIS_URL}/0',
     'task_serializer': 'json',
     'accept_content': ['json'],
     'result_serializer': 'json',
@@ -56,8 +58,8 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'cloudinary',
-    'cloudinary_storage',
     'django.contrib.staticfiles',
+    'cloudinary_storage',  # after staticfiles: its own collectstatic would skip the admin's styles
     'rest_framework',
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',
@@ -251,7 +253,6 @@ REST_FRAMEWORK = {
 
 # JWT settings
 SIMPLE_JWT = {
-    'LEEWAY': 10,
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=30),
     'JWT_VERIFY_EXPIRATION': True,
@@ -288,16 +289,13 @@ SIMPLE_JWT = {
 
 # settings.py
 LANGUAGE_CODE = 'en-us'
-TIME_ZONE = 'America/New_York'  # Set to New York time
+TIME_ZONE = 'Asia/Kolkata'  # decides when "apply before" days end; saved times do not depend on it
 USE_I18N = True
 USE_TZ = True
 # Static files
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC_URL = '/static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-STATICFILES_DIRS = [
-    os.path.join(BASE_DIR, 'static'),
-]
 
 # Media files
 MEDIA_URL = '/media/'
@@ -312,10 +310,9 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 5242880
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5242880
 
 SITE_ID = 1
-ACCOUNT_AUTHENTICATION_METHOD = 'email'
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*', 'password2*']
 ACCOUNT_USER_MODEL_USERNAME_FIELD = None
-ACCOUNT_EMAIL_REQUIRED = True
-ACCOUNT_USERNAME_REQUIRED = False
 FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:5173').rstrip('/')
 
 # Optional. Without the secret key the site works, but nobody can buy a plan.
@@ -337,8 +334,13 @@ EMAIL_HOST = 'smtp.gmail.com'
 EMAIL_USE_TLS = True
 EMAIL_PORT = 587
 EMAIL_HOST_USER = config('EMAIL_HOST_USER')
-EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD')
+EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL')
+# Many hosting services block SMTP. With a Brevo key, emails go over HTTPS instead.
+# EMAIL_HOST_USER must then be a sender address that is verified at Brevo.
+BREVO_API_KEY = config('BREVO_API_KEY', default='')
+if BREVO_API_KEY:
+    EMAIL_BACKEND = 'user_account.brevo.BrevoBackend'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 AUTHENTICATION_BACKENDS = [
@@ -367,7 +369,7 @@ CHANNEL_LAYERS = {
     'default': {
         'BACKEND': 'channels_redis.core.RedisChannelLayer',
         'CONFIG': {
-            'hosts': [(REDIS_HOST, 6379)],
+            'hosts': [f'{REDIS_URL}/0'],
         },
     },
 }
@@ -375,7 +377,7 @@ CHANNEL_LAYERS = {
 CACHES = {
     'default': {
         'BACKEND': 'django_redis.cache.RedisCache',
-        'LOCATION': f'redis://{REDIS_HOST}:6379/1',
+        'LOCATION': f'{REDIS_URL}/1',
         'OPTIONS': {
             'CLIENT_CLASS': 'django_redis.client.DefaultClient',
         }
@@ -384,8 +386,8 @@ CACHES = {
 # Celery Configuration Options with Redis
 # CELERY_BROKER_URL = 'redis://localhost:6379/0'
 # CELERY_RESULT_BACKEND = 'redis://localhost:6379/0'
-CELERY_BROKER_URL = f'redis://{REDIS_HOST}:6379/0'
-CELERY_RESULT_BACKEND = f'redis://{REDIS_HOST}:6379/0'
+CELERY_BROKER_URL = f'{REDIS_URL}/0'
+CELERY_RESULT_BACKEND = f'{REDIS_URL}/0'
 SESSION_ENGINE = "django.contrib.sessions.backends.cache"
 SESSION_CACHE_ALIAS = "default"
 
@@ -410,9 +412,14 @@ USE_HTTPS = config('USE_HTTPS', default=False, cast=bool)
 SESSION_COOKIE_SECURE = USE_HTTPS
 CSRF_COOKIE_SECURE = USE_HTTPS
 SECURE_SSL_REDIRECT = USE_HTTPS
+SECURE_REDIRECT_EXEMPT = [r'^health/$']  # the hosting service checks this page over plain http
 if USE_HTTPS:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SECURE_HSTS_SECONDS = 3600  # raise it when https has proven to work
+
+# Only for a hosting service that always sets this header itself, such as X-Real-IP on Railway.
+# Anywhere else visitors could fake their address with it.
+CLIENT_IP_HEADER = config('CLIENT_IP_HEADER', default='')
 
 # Without DEBUG, Django does not print errors by itself.
 LOGGING = {

@@ -1,7 +1,7 @@
 
 # Standard library imports
 import logging
-import os
+import math
 from datetime import datetime, timedelta
 from django.db import transaction
 # Django imports
@@ -14,8 +14,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.db.models import Prefetch, Q
 
 # Third-party imports
-from psycopg import Transaction
-from rest_framework import generics, permissions, status
+from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.views import APIView
@@ -23,17 +22,14 @@ from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
 from user_account.access import ProfileCompleted
 
-from django_filters.rest_framework import DjangoFilterBackend # type: ignore
 from django.db import transaction
 from django.db import transaction
-
-from chat import models
 
 # Local app imports
 from .serializer import (
     PostJobSerializer, EmployerSerializer, JobSerializer, CandidateSerializer,
     ApplyedJobSerializer, ApplicationSerializer, QuestionSerializer, SavedJobSerializer,
-    ApprovalsSerializer, SearchSerializer
+    ApprovalsSerializer, SearchSerializer, calculate_distance_km
 )
 from user_account.models import Employer, Candidate, User
 from Empjob.models import Jobs, Question, Answer, ApplyedJobs, SavedJobs, Approvals
@@ -341,7 +337,7 @@ class GetAllJob(APIView):
 
     def get(self, request):
         try:
-            today = timezone.now().date()
+            today = timezone.localdate()
 
             
             jobs = Jobs.objects.filter(
@@ -356,7 +352,8 @@ class GetAllJob(APIView):
                 jobs = jobs.filter(employer=employer)
 
             
-            jobs = jobs.order_by('-posteDate')
+            jobs = (jobs.select_related('employer__user').prefetch_related('questions', 'applyedjobs_set')
+                    .order_by('-posteDate', '-id'))
 
             serializer = JobSerializer(jobs, many=True)
             return Response(serializer.data, status=status.HTTP_200_OK)
@@ -448,7 +445,8 @@ class GetApplicationjob(APIView):
             # Closed jobs stay in the list so their applicants can still be handled
             jobs = (Jobs.objects.filter(employer=employer)
                     .select_related('employer__user')
-                    .prefetch_related('questions', 'applyedjobs_set__candidate__user', 'applyedjobs_set__updates')
+                    .prefetch_related('questions__answers', 'applyedjobs_set__candidate__user__education',
+                                      'applyedjobs_set__updates')
                     .order_by('-active', '-posteDate', '-id'))
 
 
@@ -470,57 +468,9 @@ class StandardResultsSetPagination(PageNumberPagination):
 
 
 
-class GetAllJobsView(generics.ListAPIView):
-    """API view to retrieve all active jobs with pagination."""
-
-    permission_classes = [ProfileCompleted]
-    queryset = Jobs.objects.select_related('employer').filter(
-        active=True
-    ).order_by('-posteDate')
-    serializer_class = SearchSerializer
-    pagination_class = StandardResultsSetPagination
-
-    def get_serializer_context(self):
-        
-        context = super().get_serializer_context()
-        context.update({
-            'request': self.request,
-            'settings': {'MEDIA_ROOT': settings.MEDIA_ROOT}
-        })
-        return context
-
-
-import math
-
-def calculate_distance_km(lat1, lon1, lat2, lon2):
-    """Calculate distance in kilometers using the Haversine formula."""
-    try:
-        if lat1 is None or lon1 is None or lat2 is None or lon2 is None:
-            return None
-        lat1, lon1, lat2, lon2 = float(lat1), float(lon1), float(lat2), float(lon2)
-        radius = 6371.0  # Earth's radius in km
-        dlat = math.radians(lat2 - lat1)
-        dlon = math.radians(lon2 - lon1)
-        a = (
-            math.sin(dlat / 2.0) ** 2
-            + math.cos(math.radians(lat1))
-            * math.cos(math.radians(lat2))
-            * math.sin(dlon / 2.0) ** 2
-        )
-        c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-        return round(radius * c, 2)
-    except (TypeError, ValueError, ZeroDivisionError):
-        return None
-
-
 def apply_job_filters(queryset, params):
     """Apply comprehensive filters including keyword search, company_type, location, mode, type, etc."""
-    include_expired = params.get('include_expired', '').strip().lower() in ['true', '1']
-    if not include_expired:
-        today = timezone.now().date()
-        queryset = queryset.filter(
-            Q(applyBefore__isnull=True) | Q(applyBefore__gte=today)
-        )
+    queryset = queryset.filter(Q(applyBefore__isnull=True) | Q(applyBefore__gte=timezone.localdate()))
 
     # General keyword query across multiple fields
     q = (params.get('q') or params.get('search') or '').strip()
@@ -544,13 +494,14 @@ def apply_job_filters(queryset, params):
     # Company Type & Product-Based filters
     company_type = params.get('company_type', '').strip()
     if company_type:
-        queryset = queryset.filter(company_type__iexact=company_type)
+        known = {name.lower(): name for name, _ in Jobs.COMPANY_TYPE_CHOICES}
+        queryset = queryset.filter(company_type=known.get(company_type.lower(), company_type))
 
     is_pb = params.get('is_product_based', '').strip().lower()
     if is_pb in ['true', '1', 'yes']:
-        queryset = queryset.filter(company_type__iexact='Product-based')
+        queryset = queryset.filter(company_type='Product-based')
     elif is_pb in ['false', '0', 'no']:
-        queryset = queryset.exclude(company_type__iexact='Product-based')
+        queryset = queryset.exclude(company_type='Product-based')
 
     # Location text filter (city, state, country, or location string)
     loc = params.get('location', '').strip()
@@ -585,134 +536,96 @@ def apply_job_filters(queryset, params):
     return queryset
 
 
-def process_geo_proximity(jobs_list, user_lat, user_lng, radius=None, sort_by=None):
-    """Calculate distance for each job, optionally filter by radius, and sort."""
-    if not user_lat or not user_lng:
-        return jobs_list
+def given_number(params, name, low, high):
+    """A number from the address bar, or None. Raises ValueError for anything that makes no sense."""
+    text = (params.get(name) or '').strip()
+    if not text:
+        return None
+    number = float(text)
+    if not low <= number <= high:  # also refuses "nan"
+        raise ValueError(name)
+    return number
 
-    try:
-        user_lat = float(user_lat)
-        user_lng = float(user_lng)
-    except (ValueError, TypeError):
-        return jobs_list
 
-    processed = []
-    for job in jobs_list:
-        if job.latitude is not None and job.longitude is not None:
-            dist = calculate_distance_km(user_lat, user_lng, job.latitude, job.longitude)
-            job.distance_km = dist
-        else:
-            job.distance_km = None
-
-        if radius is not None and job.distance_km is not None:
-            try:
-                if job.distance_km <= float(radius):
-                    processed.append(job)
-            except (ValueError, TypeError):
-                processed.append(job)
-        elif radius is not None and job.distance_km is None:
-            pass
-        else:
-            processed.append(job)
-
-    if sort_by == 'distance' or radius is not None:
-        processed.sort(key=lambda j: (j.distance_km is None, j.distance_km if j.distance_km is not None else 999999))
-
-    return processed
+def jobs_near(queryset, lat, lng, radius):
+    """Pairs of job id and distance in km (None without a position). With a radius, only the jobs inside it."""
+    if radius is not None:
+        # A box around the place lets the database skip far-away jobs; the exact distance decides.
+        up = radius / 110
+        queryset = queryset.filter(latitude__range=(lat - up, lat + up))
+        side = up / math.cos(math.radians(min(89.9, abs(lat) + up)))
+        if lng - side >= -180 and lng + side <= 180:
+            queryset = queryset.filter(longitude__range=(lng - side, lng + side))
+    found = [(job_id, calculate_distance_km(lat, lng, job_lat, job_lng))
+             for job_id, job_lat, job_lng in queryset.values_list('id', 'latitude', 'longitude')]
+    return found if radius is None else [pair for pair in found if pair[1] is not None and pair[1] <= radius]
 
 
 class JobSearchView(APIView):
-    """Comprehensive public API view for searching jobs with multi-filters, product-based filtering, and geolocation proximity."""
+    """Open jobs for everyone, with filters, sorting, distance and pages."""
 
     permission_classes = [AllowAny]
     pagination_class = StandardResultsSetPagination
+    default_radius = None
+    needs_place = False
+    # The id settles ties, so no job is repeated or skipped between two pages.
+    ORDERS = {
+        'latest': ('-posteDate', '-id'),
+        'oldest': ('posteDate', 'id'),
+        'title_asc': ('title', 'id'),
+        'title_desc': ('-title', '-id'),
+    }
+
+    def jobs(self):
+        return Jobs.objects.select_related('employer__user').filter(active=True)
 
     def get(self, request):
-        queryset = Jobs.objects.select_related('employer', 'employer__user').filter(active=True)
-        queryset = apply_job_filters(queryset, request.query_params)
-
-        user_lat = request.query_params.get('lat')
-        user_lng = request.query_params.get('lng')
-        radius = request.query_params.get('radius')
-        sort_by = request.query_params.get('sort_by', 'latest')
-
-        if sort_by == 'latest':
-            queryset = queryset.order_by('-posteDate')
-        elif sort_by == 'oldest':
-            queryset = queryset.order_by('posteDate')
-        elif sort_by == 'title_asc':
-            queryset = queryset.order_by('title')
-        elif sort_by == 'title_desc':
-            queryset = queryset.order_by('-title')
-
-        jobs_list = list(queryset)
-
-        if user_lat and user_lng:
-            jobs_list = process_geo_proximity(jobs_list, user_lat, user_lng, radius, sort_by)
-
-        paginator = self.pagination_class()
-        paginated_jobs = paginator.paginate_queryset(jobs_list, request, view=self)
-        serializer = SearchSerializer(paginated_jobs, many=True, context={'request': request})
-        return paginator.get_paginated_response(serializer.data)
-
-
-class NearbyJobsView(APIView):
-    """API view specifically to retrieve active jobs near the user's geolocation coordinates."""
-
-    permission_classes = [AllowAny]
-    pagination_class = StandardResultsSetPagination
-
-    def get(self, request):
-        user_lat = request.query_params.get('lat')
-        user_lng = request.query_params.get('lng')
-        radius = request.query_params.get('radius', 50)  # default 50km radius
-
-        if not user_lat or not user_lng:
+        params = request.query_params
+        try:
+            lat = given_number(params, 'lat', -90, 90)
+            lng = given_number(params, 'lng', -180, 180)
+            radius = given_number(params, 'radius', 0, 20100)
+        except ValueError:
+            return Response({"error": "The place or the distance is not valid."}, status=status.HTTP_400_BAD_REQUEST)
+        has_place = lat is not None and lng is not None
+        if self.needs_place and not has_place:
             return Response(
                 {"error": "Latitude ('lat') and longitude ('lng') query parameters are required for nearby jobs."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        queryset = Jobs.objects.select_related('employer', 'employer__user').filter(
-            active=True,
-            latitude__isnull=False,
-            longitude__isnull=False
-        )
-        queryset = apply_job_filters(queryset, request.query_params)
-        jobs_list = process_geo_proximity(list(queryset), user_lat, user_lng, radius=radius, sort_by='distance')
-
+        sort_by = params.get('sort_by')
         paginator = self.pagination_class()
-        paginated_jobs = paginator.paginate_queryset(jobs_list, request, view=self)
-        serializer = SearchSerializer(paginated_jobs, many=True, context={'request': request})
+        jobs = apply_job_filters(self.jobs(), params).order_by(*self.ORDERS.get(sort_by, self.ORDERS['latest']))
+        if has_place:
+            radius = self.default_radius if radius is None else radius
+            found = jobs_near(jobs, lat, lng, radius)
+            if sort_by == 'distance' or (radius is not None and sort_by not in self.ORDERS):
+                found.sort(key=lambda pair: (pair[1] is None, pair[1] or 0))
+            # Only the jobs on this page are loaded in full.
+            distances = dict(paginator.paginate_queryset(found, request, view=self))
+            jobs = self.jobs().in_bulk(distances)
+            page = [jobs[job_id] for job_id in distances if job_id in jobs]
+            for job in page:
+                job.distance_km = distances[job.id]
+        else:
+            page = paginator.paginate_queryset(jobs, request, view=self)
+        serializer = SearchSerializer(page, many=True, context={'request': request})
         return paginator.get_paginated_response(serializer.data)
 
 
-class ProductBasedJobsView(APIView):
-    """API view specifically to retrieve active Product-Based company jobs."""
+class NearbyJobsView(JobSearchView):
+    """Open jobs around a place, the closest first."""
 
-    permission_classes = [AllowAny]
-    pagination_class = StandardResultsSetPagination
+    default_radius = 50
+    needs_place = True
 
-    def get(self, request):
-        queryset = Jobs.objects.select_related('employer', 'employer__user').filter(
-            active=True,
-            company_type__iexact='Product-based'
-        )
-        queryset = apply_job_filters(queryset, request.query_params).order_by('-posteDate')
 
-        user_lat = request.query_params.get('lat')
-        user_lng = request.query_params.get('lng')
-        radius = request.query_params.get('radius')
-        sort_by = request.query_params.get('sort_by', 'latest')
+class ProductBasedJobsView(JobSearchView):
+    """Open jobs at product-based companies."""
 
-        jobs_list = list(queryset)
-        if user_lat and user_lng:
-            jobs_list = process_geo_proximity(jobs_list, user_lat, user_lng, radius, sort_by)
-
-        paginator = self.pagination_class()
-        paginated_jobs = paginator.paginate_queryset(jobs_list, request, view=self)
-        serializer = SearchSerializer(paginated_jobs, many=True, context={'request': request})
-        return paginator.get_paginated_response(serializer.data)
+    def jobs(self):
+        return super().jobs().filter(company_type='Product-based')
 
 
 class JobAutocompleteView(APIView):
@@ -727,7 +640,7 @@ class JobAutocompleteView(APIView):
 
         suggestions = []
         try:
-            today = timezone.now().date()
+            today = timezone.localdate()
             active_jobs = Jobs.objects.filter(active=True).filter(
                 Q(applyBefore__isnull=True) | Q(applyBefore__gte=today)
             )
@@ -905,7 +818,8 @@ class SavedJobsView(APIView):
         
         try:
             candidate = get_object_or_404(Candidate, user=request.user)
-            saved_jobs = SavedJobs.objects.filter(candidate=candidate)
+            saved_jobs = (SavedJobs.objects.filter(candidate=candidate).select_related('job__employer__user')
+                          .prefetch_related('job__questions', 'job__applyedjobs_set').order_by('-id'))
             serializer = SavedJobSerializer(saved_jobs, many=True)
             return Response(
                 {"data": serializer.data},
