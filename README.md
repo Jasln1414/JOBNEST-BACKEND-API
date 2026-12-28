@@ -13,7 +13,7 @@ The website is in [JOBNEST-FRONTEND](https://github.com/Jasln1414/JOBNEST-FRONTE
 - Applications with a full status history, saved jobs, private resumes and notifications
 - Live chat (Django Channels) and video interviews (ZEGOCLOUD)
 - Resume check: compares a resume with a job, by keywords or with Claude
-- Employer plans and a candidate Pro plan, paid with Stripe
+- Employer plans and a candidate plans, paid with Stripe
 
 ## Run it on your computer
 
@@ -50,17 +50,14 @@ With Docker: `docker compose up --build`
 | `CLOUDINARY_*` | Pictures |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | All payments |
 | `STRIPE_PUBLISHABLE_KEY` | Paying in a box on the site. Without it, Stripe's own page opens |
-| `STRIPE_PRO_PRICE_ID` | Candidate Pro plan, in rupees |
-| `PRO_PRICE_USD` | The same plan in dollars. 4.99 if not set |
 | `ANTHROPIC_API_KEY` | Resume advice by Claude. Without it, keywords are compared |
 | `ZEGO_*` | Video interviews |
 
 ### Stripe
 
-1. Employer plans need nothing in Stripe: the admin sets their prices on the site. For the candidate Pro plan, create a
-   product with a price in rupees, and put the price ID (`price_...`) in `STRIPE_PRO_PRICE_ID`.
+1. Plans need nothing in Stripe: the admin adds them on the site, with a price in rupees and in dollars.
 2. Use a test key on your computer. On a real server, use a restricted key (`rk_...`).
-3. On a real server a webhook is required: without it, renewals, failed payments, refunds and disputes are missed.
+3. On a real server a webhook is required: without it, late payments, refunds and disputes are missed.
    Its address is `/api/careers/stripe/webhook/`. Choose the events `checkout.session.completed`,
    `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `customer.subscription.created`,
    `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`,

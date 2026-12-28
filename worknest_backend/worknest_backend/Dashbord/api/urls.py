@@ -7,6 +7,7 @@ from .views import (
     ApplicationStatsView, SalesReportView, SubscriptionGrowthReportView,
     SubscriptionPlanListView, SubscriptionPlanUpdateView, SubscriptionPlanDeleteView,CandidateAppliedJobsView
 )
+from .candidate_plans import CandidatePlansView, CandidatePlanView
 from .user_plans import UserPlansView, UserPlanView
 
 # URL patterns for the application
@@ -38,6 +39,8 @@ urlpatterns = [
     path('subscription-growth/', SubscriptionGrowthReportView.as_view(), name='subscription-growth-report'),
 
     # ------------------- Subscription Plans -------------------
+    path('candidate-plans/', CandidatePlansView.as_view(), name='candidate-plans'),
+    path('candidate-plans/<int:pk>/', CandidatePlanView.as_view(), name='candidate-plan-edit'),
     path('user-plans/', UserPlansView.as_view(), name='user-plans'),
     re_path(r'^user-plans/(?P<kind>candidate|employer)/(?P<id>\d+)/$', UserPlanView.as_view(), name='user-plan'),
     path('subscription/plans/', SubscriptionPlanListView.as_view(), name='list-subscription-plans'),

@@ -5,4 +5,4 @@ from . import billing
 
 @shared_task
 def expire_pro():
-    return f'{billing.expire()} Pro plans ended.'
+    return f'{billing.expire()} candidate plans ended.'

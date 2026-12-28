@@ -1,4 +1,4 @@
-"""Extras for candidates: resume checks, and the Pro plan that allows more of them."""
+"""Extras for candidates: resume checks, and the plans that allow more of them."""
 from datetime import timedelta
 
 from django.db import models
@@ -8,8 +8,24 @@ from Empjob.models import Jobs
 from user_account.models import Candidate
 
 
+class CandidatePlan(models.Model):
+    """A plan that candidates can buy for one month. The admin adds and changes them."""
+    name = models.CharField(max_length=40, unique=True)
+    description = models.CharField(max_length=200)
+    price = models.FloatField(help_text='For one month, in rupees')
+    price_usd = models.FloatField(null=True, blank=True, help_text='The same in US dollars. Empty: only sold in rupees')
+    checks = models.PositiveIntegerField(help_text='Resume checks a month')
+    on_sale = models.BooleanField(default=True, help_text='Off: nobody can buy it, but those who have it keep it')
+
+    class Meta:
+        ordering = ['price', 'id']
+
+    def __str__(self):
+        return self.name
+
+
 class CandidateSubscription(models.Model):
-    """The last month of Pro: paid once at Stripe, or given by an admin (then Stripe knows nothing about it).
+    """The last month of a plan: paid once at Stripe, or given by an admin (then Stripe knows nothing about it).
 
     ACTIVE is only for the older plans that Stripe charged every month."""
     ACTIVE = ('active', 'trialing')
@@ -19,6 +35,8 @@ class CandidateSubscription(models.Model):
     RENEWAL_TIME = timedelta(days=2)  # how late the news of a renewal may arrive
 
     candidate = models.OneToOneField(Candidate, on_delete=models.CASCADE, related_name='subscription')
+    # Protected: deleting a plan must not take it away from those who have it.
+    plan = models.ForeignKey(CandidatePlan, on_delete=models.PROTECT, null=True, related_name='subscriptions')
     stripe_customer_id = models.CharField(max_length=100, unique=True)
     stripe_subscription_id = models.CharField(max_length=100, blank=True)
     status = models.CharField(max_length=30, blank=True)
@@ -32,7 +50,7 @@ class CandidateSubscription(models.Model):
 
     @property
     def is_pro(self):
-        """The end date decides too, so Pro ends on time even when nobody tells us."""
+        """Has a plan now, whichever it is. The end date decides too, so it ends on time even when nobody tells us."""
         if self.on_hold:
             return False
         if self.status in self.ONE_MONTH:

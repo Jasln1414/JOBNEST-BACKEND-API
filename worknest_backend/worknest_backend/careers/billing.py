@@ -1,10 +1,9 @@
-"""The candidate Pro plan, a single payment for one month, and the messages Stripe sends about any payment."""
+"""Plans for candidates, a single payment for one month, and the messages Stripe sends about any payment."""
 import logging
 from datetime import datetime, timedelta, timezone
 
 import stripe
 from django.conf import settings
-from django.core.cache import cache
 from django.db import transaction
 
 from chat.utils import notify_user
@@ -12,7 +11,7 @@ from payment import services as employer_plans
 from payment.branding import look, note, opened, place
 from payment.services import StillRunning
 from user_account.models import Candidate
-from .models import CandidateSubscription
+from .models import CandidatePlan, CandidateSubscription
 
 logger = logging.getLogger(__name__)
 
@@ -26,23 +25,11 @@ SUBSCRIPTION_EVENTS = {
 
 
 def is_available():
-    return bool(settings.STRIPE_SECRET_KEY and settings.STRIPE_PRO_PRICE_ID)
+    return bool(settings.STRIPE_SECRET_KEY)
 
 
 def client():
     return stripe.StripeClient(settings.STRIPE_SECRET_KEY)
-
-
-def prices():
-    """What a month costs: rupees as set in Stripe (remembered for an hour), dollars from the settings."""
-    key = f'stripe:pro:{settings.STRIPE_PRO_PRICE_ID}'
-    known = cache.get(key)
-    if not known:
-        found = client().v1.prices.retrieve(settings.STRIPE_PRO_PRICE_ID).to_dict()
-        known = {'product': found['product'], 'amounts': {
-            found['currency'].upper(): (found.get('unit_amount') or 0) / 100, 'USD': settings.PRO_PRICE_USD}}
-        cache.set(key, known, 60 * 60)
-    return known
 
 
 def customer_of(candidate):
@@ -51,7 +38,7 @@ def customer_of(candidate):
         return subscription
     customer = client().v1.customers.create(
         params={'email': candidate.user.email, 'name': candidate.user.full_name})
-    if subscription:  # had Pro from an admin before, and pays for the first time
+    if subscription:  # had a plan from an admin before, and pays for the first time
         subscription.stripe_customer_id = customer.id
         subscription.save(update_fields=['stripe_customer_id', 'updated_at'])
         return subscription
@@ -73,7 +60,7 @@ def paid_months(customer_id):
         if session.get('mode') == 'payment' and session.get('payment_status') == 'paid' and charge:
             paid = datetime.fromtimestamp(charge['created'], timezone.utc)
             months.append({
-                'id': session['id'], 'date': paid, 'ends': paid + MONTH, 'refunded': charge['refunded'],
+                'id': session['id'], 'plan': (session.get('metadata') or {}).get('plan'), 'date': paid, 'ends': paid + MONTH, 'refunded': charge['refunded'],
                 'status': 'refunded' if charge['refunded'] else 'paid', 'amount': charge['amount'] / 100,
                 'currency': charge['currency'].upper(), 'receipt': charge.get('receipt_url')})
     return sorted(months, key=lambda month: month['date'], reverse=True)
@@ -91,6 +78,8 @@ def refresh(subscription):
         month = next((item for item in paid_months(subscription.stripe_customer_id) if not item['refunded']), None)
         if month and month['ends'] > now:
             status, ends = subscription.PAID, month['ends']
+            # A plan is only deleted when nobody has it, so a missing one means the plan of before is kept.
+            subscription.plan = CandidatePlan.objects.filter(id=month['plan'] or 0).first() or subscription.plan
         elif subscription.status == subscription.PAID:  # over, or the money went back
             status, ends = subscription.EXPIRED, min(subscription.current_period_end, now)
         elif subscription.status in (subscription.GIVEN, subscription.EXPIRED):
@@ -100,7 +89,7 @@ def refresh(subscription):
         if status:
             subscription.status, subscription.current_period_end = status, ends
             subscription.cancel_at_period_end = False
-            subscription.save(update_fields=['status', 'current_period_end', 'cancel_at_period_end', 'updated_at'])
+            subscription.save(update_fields=['plan', 'status', 'current_period_end', 'cancel_at_period_end', 'updated_at'])
             return subscription
     latest = max(running or found, key=lambda item: item['created'], default=None)
     if latest:
@@ -115,8 +104,8 @@ def refresh(subscription):
     return subscription
 
 
-def give_pro(candidate):
-    """A month of Pro without a payment, from an admin. It ends by itself."""
+def give_plan(candidate, plan):
+    """A month of a plan without a payment, from an admin. It ends by itself."""
     known = CandidateSubscription.objects.filter(candidate=candidate).first()
     if known and known.is_at_stripe and is_available():
         close_payment_pages(known)  # or the candidate could pay for the month that is given now
@@ -127,11 +116,12 @@ def give_pro(candidate):
             candidate=candidate, stripe_customer_id=f'{CandidateSubscription.NOT_AT_STRIPE}{candidate.pk}')
         if subscription.is_pro or subscription.on_hold or subscription.status in ('past_due', 'unpaid', 'paused'):
             raise StillRunning
+        subscription.plan = plan
         subscription.status = subscription.GIVEN
         subscription.current_period_end = datetime.now(timezone.utc) + MONTH
         subscription.cancel_at_period_end = False
         subscription.save()
-        notify_user(candidate.user, f'You have WorkNest Pro until {employer_plans.day(subscription.current_period_end)}.')
+        notify_user(candidate.user, f'You have the {plan.name} plan until {employer_plans.day(subscription.current_period_end)}.')
     return subscription
 
 
@@ -142,7 +132,7 @@ def expire(subscriptions=None):
     ended = 0
     for subscription in subscriptions.filter(
             status__in=(*CandidateSubscription.ACTIVE, *CandidateSubscription.ONE_MONTH),
-            current_period_end__lte=datetime.now(timezone.utc)).select_related('candidate__user'):
+            current_period_end__lte=datetime.now(timezone.utc)).select_related('candidate__user', 'plan'):
         if subscription.status in subscription.ONE_MONTH:
             # Only one of two runs at the same time gets the row.
             done = CandidateSubscription.objects.filter(
@@ -158,8 +148,13 @@ def expire(subscriptions=None):
             continue
         if done:
             ended += 1
-            notify_user(subscription.candidate.user, 'Your WorkNest Pro plan has ended. You can get it again under My Plan.')
+            notify_user(subscription.candidate.user, f'Your {subscription.plan or "WorkNest"} plan has ended. '
+                                                     'You can choose the next one under My Plan.')
     return ended
+
+
+def checks_text(plan):
+    return 'Unlimited resume checks' if plan.checks == employer_plans.UNLIMITED else f'{plan.checks} resume checks a month'
 
 
 def close_payment_pages(subscription):
@@ -168,24 +163,27 @@ def close_payment_pages(subscription):
         sessions.expire(old['id'])
 
 
-def start_checkout(subscription, currency):
+def start_checkout(subscription, plan, currency):
     """A single payment for one month. Nothing is charged after it."""
     close_payment_pages(subscription)  # only one may be open, or the candidate could pay twice
     if any(employer_plans.on_the_way(session) for session in finished_sessions(subscription.stripe_customer_id)):
         raise employer_plans.PaymentOnTheWay
-    known = prices()
+    product = {'name': f'WorkNest {plan.name}', 'description': f'{checks_text(plan)} for {MONTH.days} days'}
+    if settings.PAYMENT_ICON_URL:
+        product['images'] = [settings.PAYMENT_ICON_URL]
     page = f'{settings.FRONTEND_URL}/candidate/plans'
     return opened(client().v1.checkout.sessions.create(params={
         'mode': 'payment',
         'customer': subscription.stripe_customer_id,
         'line_items': [{'quantity': 1, 'price_data': {
-            'currency': currency.lower(), 'product': known['product'],
-            'unit_amount': employer_plans.to_paise(known['amounts'][currency])}}],
+            'currency': currency.lower(), 'product_data': product,
+            'unit_amount': employer_plans.to_paise(employer_plans.price_in(plan, currency))}}],
+        'metadata': {'plan': plan.id},
         **place(f'{page}?payment=done', f'{page}?payment=cancelled'),
         'integration_identifier': CHECKOUT_LABEL,
         'branding_settings': look(),
         'adaptive_pricing': {'enabled': False},  # the same price as on the website
-        'custom_text': note('Pro starts as soon as the payment is confirmed and ends by itself after 30 days. '
+        'custom_text': note('Your plan starts as soon as the payment is confirmed and ends by itself after 30 days. '
                             'Nothing more is charged.'),
     }))
 
@@ -223,4 +221,4 @@ def handle_event(event):
 def _hold(customer_id, reason, on_hold):
     changed = CandidateSubscription.objects.filter(stripe_customer_id=customer_id or '').update(on_hold=on_hold)
     if changed:
-        logger.warning('Pro of Stripe customer %s: on hold = %s (%s). Please check it in Stripe.', customer_id, on_hold, reason)
+        logger.warning('Plan of Stripe customer %s: on hold = %s (%s). Please check it in Stripe.', customer_id, on_hold, reason)

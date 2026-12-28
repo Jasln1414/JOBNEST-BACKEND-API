@@ -13,7 +13,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from careers import ai
-from careers.models import CandidateSubscription, SkillCheck
+from careers.models import CandidatePlan, CandidateSubscription, SkillCheck
 from careers.resume import find_skills, keyword_check, resume_skills
 from .base import PortalData
 
@@ -21,7 +21,7 @@ RESUME = ('cand1 cand1@example.com +91 98765 43210 linkedin.com/in/secret-person
           'Reduced loading time by 40%. Education: B.Tech. Skills: Python, Git, PostgreSQL and good communication with the team.')
 CHECK = '/api/careers/skill-check/'
 PLAN = '/api/careers/plan/'
-STRIPE = {'STRIPE_SECRET_KEY': 'rk_test_x', 'STRIPE_PRO_PRICE_ID': 'price_1', 'STRIPE_WEBHOOK_SECRET': 'whsec_test'}
+STRIPE = {'STRIPE_SECRET_KEY': 'rk_test_x', 'STRIPE_WEBHOOK_SECRET': 'whsec_test'}
 
 
 def pdf(text):
@@ -122,7 +122,8 @@ class SkillCheckTests(PortalData, TestCase):
         self.assertEqual([self.check().status_code for _ in range(4)], [201, 201, 201, 403])
         self.assertEqual(len(self.api(self.cand_user).get(CHECK).data['checks']), 3)
         self.assertEqual(self.api(self.other_cand_user).get(CHECK).data['checks'], [])
-        plan = CandidateSubscription.objects.create(candidate=self.candidate, stripe_customer_id='cus_1', status='active')
+        plan = CandidateSubscription.objects.create(
+            candidate=self.candidate, stripe_customer_id='cus_1', status='active', plan=CandidatePlan.objects.get())
         self.assertEqual(self.check().status_code, 201)
         plan.on_hold = True
         plan.save()
@@ -171,9 +172,8 @@ class StripePlanTests(PortalData, TestCase):
         answers = lambda data: SimpleNamespace(to_dict=lambda: data)
         self.stripe.v1.subscriptions.list.side_effect = lambda params: answers({'data': self.subscriptions})
         self.stripe.v1.customers.create.return_value.id = 'cus_1'
-        self.stripe.v1.prices.retrieve.return_value = answers(
-            {'unit_amount': 19900, 'currency': 'inr', 'product': 'prod_1'})
         self.payments = []
+        self.pro = CandidatePlan.objects.get()  # the first plan comes with the site
         self.stripe.v1.checkout.sessions.list.side_effect = lambda params: answers(
             {'data': [{'id': 'cs_old'}] if params['status'] == 'open' else self.payments})
         self.stripe.v1.invoices.list.return_value = answers({'data': []})
@@ -184,17 +184,18 @@ class StripePlanTests(PortalData, TestCase):
             item.enable() if hasattr(item, 'enable') else item.start()
             self.addCleanup(item.disable if hasattr(item, 'disable') else item.stop)
 
-    def pays_once(self, days_ago=0, refunded=False, key='cs_1'):
+    def pays_once(self, days_ago=0, refunded=False, key='cs_1', plan=None):
         charge = {'created': int(time.time() - days_ago * 86400), 'refunded': refunded, 'amount': 499, 'currency': 'usd',
                   'receipt_url': 'https://pay.stripe.com/receipts/x'}
-        self.payments.insert(0, {'id': key, 'mode': 'payment', 'payment_status': 'paid', 'payment_intent': {'latest_charge': charge}})
+        self.payments.insert(0, {'id': key, 'mode': 'payment', 'payment_status': 'paid', 'payment_intent': {'latest_charge': charge},
+                                 'metadata': {'plan': str((plan or self.pro).id)}})
 
     def pays(self, status='active', **more):  # the older plans, charged every month
         self.subscriptions[:] = [{'id': 'sub_1', 'status': status, 'created': 1, 'cancel_at_period_end': False,
                                   'items': {'data': [{'current_period_end': 1900000000}]}, **more}]
 
     def checkout(self, user=None, **data):
-        return self.api(user or self.cand_user).post(f'{PLAN}checkout/', data, format='json')
+        return self.api(user or self.cand_user).post(f'{PLAN}checkout/', {'plan_id': self.pro.id, **data}, format='json')
 
     def event(self, kind, item, secret='whsec_test'):
         body = json.dumps({'id': 'evt_1', 'object': 'event', 'type': kind, 'data': {'object': item}})
@@ -207,10 +208,13 @@ class StripePlanTests(PortalData, TestCase):
         return self.api(self.cand_user).get(PLAN).data['is_pro']
 
     def test_pays_once_and_gets_pro_only_after_stripe_confirms(self):
-        self.assertEqual(self.api(self.cand_user).get(PLAN).data['prices'], {'INR': 199.0, 'USD': 4.99})
+        found = self.api(self.cand_user).get(PLAN).data
+        self.assertEqual([(p['name'], p['price'], p['price_usd'], p['checks']) for p in found['plans']], [('Pro', 199.0, 4.99, 100)])
         self.assertEqual(self.checkout().data['url'], 'https://checkout.stripe.com/x')
         sent = lambda: self.stripe.v1.checkout.sessions.create.call_args.kwargs['params']
-        item = lambda currency, amount: [{'quantity': 1, 'price_data': {'currency': currency, 'product': 'prod_1', 'unit_amount': amount}}]
+        item = lambda currency, amount: [{'quantity': 1, 'price_data': {
+            'currency': currency, 'unit_amount': amount, 'product_data': {
+                'name': 'WorkNest Pro', 'description': '100 resume checks a month for 30 days', 'images': [mock.ANY]}}}]
         self.assertEqual((sent()['mode'], sent()['customer'], sent()['line_items']), ('payment', 'cus_1', item('inr', 19900)))
         self.assertNotIn('payment_method_types', sent())
         self.assertEqual(sent()['branding_settings']['display_name'], 'WorkNest')
@@ -228,6 +232,28 @@ class StripePlanTests(PortalData, TestCase):
         self.event('checkout.session.completed', paid)  # sent twice: still one month
         self.assertEqual(self.api(self.cand_user).get(PLAN).data['ends'], plan['ends'])
         self.assertEqual(self.checkout().status_code, 409)
+
+    def test_chooses_between_plans_of_the_admin(self):
+        plus = CandidatePlan.objects.create(name='Plus', description='d', price=399, price_usd=None, checks=9999)
+        old = CandidatePlan.objects.create(name='Old', description='d', price=99, checks=5, on_sale=False)
+        names = lambda: [p['name'] for p in self.api(self.cand_user).get(PLAN).data['plans']]
+        self.assertEqual(names(), ['Pro', 'Plus'])
+        self.assertEqual([self.checkout(plan_id=p).status_code for p in (old.id, 0, 'x', None)], [400] * 4)
+        self.assertEqual(self.checkout(plan_id=plus.id, currency='USD').status_code, 400)  # no dollar price
+        self.assertEqual(self.checkout(plan_id=plus.id).status_code, 200)
+        sent = self.stripe.v1.checkout.sessions.create.call_args.kwargs['params']
+        self.assertEqual((sent['metadata'], sent['line_items'][0]['price_data']['unit_amount']), ({'plan': plus.id}, 39900))
+        self.pays_once(days_ago=29, plan=plus)
+        found = self.api(self.cand_user).get(f'{PLAN}?refresh=1').data
+        self.assertEqual((found['plan'], found['limit'], found['is_pro']), ('Plus', 9999, True))
+        CandidatePlan.objects.filter(id=plus.id).update(on_sale=False)
+        self.assertEqual(names(), ['Pro', 'Plus'])  # who has it still sees it
+        self.assertEqual(self.checkout().status_code, 409)
+        self.payments[0]['payment_intent']['latest_charge']['created'] -= 2 * 86400
+        self.api(self.cand_user).get(f'{PLAN}?refresh=1')
+        self.assertEqual((names(), self.checkout().status_code), (['Pro'], 200))
+        self.pays_once(key='cs_2')
+        self.assertEqual(self.api(self.cand_user).get(f'{PLAN}?refresh=1').data['plan'], 'Pro')
 
     def test_a_paid_month_ends_and_the_next_can_be_bought(self):
         self.checkout()
@@ -312,6 +338,6 @@ class StripePlanTests(PortalData, TestCase):
         self.assertEqual(self.checkout().status_code, 502)
         with override_settings(STRIPE_SECRET_KEY=''):
             self.assertEqual(self.checkout().status_code, 503)
-            self.assertIsNone(self.api(self.cand_user).get(PLAN).data['prices'])
+            self.assertFalse(self.api(self.cand_user).get(PLAN).data['can_pay'])
         with override_settings(STRIPE_WEBHOOK_SECRET=''):
             self.assertEqual(self.event('invoice.paid', {}), 503)

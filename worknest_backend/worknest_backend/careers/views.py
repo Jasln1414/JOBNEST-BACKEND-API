@@ -14,17 +14,16 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from Empjob.models import Jobs
-from payment.services import PaymentOnTheWay, day
+from payment.services import PaymentOnTheWay, day, price_in
 from payment.views import PAYMENT_ON_THE_WAY
 from user_account.models import Candidate
 from . import ai, billing
-from .models import CandidateSubscription, SkillCheck
+from .models import CandidatePlan, CandidateSubscription, SkillCheck
 from .resume import ResumeProblem, keyword_check, read_resume
 
 logger = logging.getLogger(__name__)
 
 FREE_CHECKS = 3
-PRO_CHECKS = 100
 PAYMENT_DOWN = {'message': 'The payment service is not available right now. You have not been charged. Please try again later.'}
 
 
@@ -43,9 +42,9 @@ def used_this_month(candidate):
 
 
 def allowance(candidate):
-    subscription = CandidateSubscription.objects.filter(candidate=candidate).first()
+    subscription = CandidateSubscription.objects.select_related('plan').filter(candidate=candidate).first()
     is_pro = bool(subscription and subscription.is_pro)
-    limit = PRO_CHECKS if is_pro else FREE_CHECKS
+    limit = subscription.plan.checks if is_pro and subscription.plan else FREE_CHECKS
     return {'is_pro': is_pro, 'limit': limit, 'left': max(0, limit - used_this_month(candidate))}
 
 
@@ -102,17 +101,20 @@ class PlanView(APIView):
         mine = CandidateSubscription.objects.filter(candidate=candidate)
         billing.expire(mine)  # also works when the hourly task is not running
         subscription = mine.first()
-        given = bool(subscription and subscription.status == subscription.GIVEN)
-        prices = None
-        if billing.is_available():
+        if subscription and billing.is_available() and request.query_params.get('refresh'):
             try:
-                prices = billing.prices()['amounts']
-                if subscription and request.query_params.get('refresh'):
-                    billing.refresh(subscription)
+                billing.refresh(subscription)
             except stripe.StripeError:
                 logger.exception('Stripe could not be asked about the plan')
+        given = bool(subscription and subscription.status == subscription.GIVEN)
+        has_plan = bool(subscription and subscription.is_pro)
+        plans = CandidatePlan.objects.filter(Q(on_sale=True) | Q(id=subscription.plan_id if has_plan else None))
         return Response({
-            **allowance(candidate), 'free_checks': FREE_CHECKS, 'pro_checks': PRO_CHECKS, 'prices': prices,
+            **allowance(candidate), 'free_checks': FREE_CHECKS, 'can_pay': billing.is_available(),
+            'plans': [{'id': plan.id, 'name': plan.name, 'description': plan.description, 'price': plan.price,
+                       'price_usd': plan.price_usd, 'checks': plan.checks} for plan in plans],
+            'plan_id': subscription.plan_id if subscription else None,
+            'plan': str(subscription.plan or '') if subscription else '',
             'status': subscription.status if subscription else '',
             'on_hold': bool(subscription and subscription.on_hold),
             'ends': subscription.current_period_end if subscription else None,
@@ -120,7 +122,7 @@ class PlanView(APIView):
             'given': given,
             'renews': bool(subscription and subscription.status in subscription.ACTIVE
                            and not subscription.cancel_at_period_end),
-            'can_manage': bool(subscription and subscription.is_pro and not given and billing.is_available()),
+            'can_manage': bool(has_plan and not given and billing.is_available()),
         })
 
 
@@ -129,15 +131,19 @@ class CheckoutView(APIView):
 
     def post(self, request):
         candidate = candidate_of(request)
-        currency = request.data.get('currency', 'INR')
-        if currency not in ('INR', 'USD'):
-            return Response({'message': 'Please choose rupees or dollars.'}, status=status.HTTP_400_BAD_REQUEST)
+        plan_id, currency = str(request.data.get('plan_id')), str(request.data.get('currency', 'INR'))
+        plan = CandidatePlan.objects.filter(id=plan_id, on_sale=True).first() if plan_id.isdigit() else None
+        if not plan:
+            return Response({'message': 'Please choose a valid plan.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not price_in(plan, currency):
+            return Response({'message': 'This plan is not sold in this currency.'}, status=status.HTTP_400_BAD_REQUEST)
         if not billing.is_available():
             return Response({'message': 'Card payments are not set up on this site yet.'},
                             status=status.HTTP_503_SERVICE_UNAVAILABLE)
         given = CandidateSubscription.objects.filter(candidate=candidate, status=CandidateSubscription.GIVEN).first()
         if given and given.is_pro:
-            return Response({'message': f'You have Pro until {day(given.current_period_end)}. You can buy it when that has ended.'},
+            return Response({'message': f'You have a plan until {day(given.current_period_end)}. '
+                                        'You can choose the next one when it has ended.'},
                             status=status.HTTP_409_CONFLICT)
         try:
             subscription = billing.refresh(billing.customer_of(candidate))
@@ -145,9 +151,9 @@ class CheckoutView(APIView):
                 return Response({'message': 'Your plan is on hold. Please contact support before paying.'},
                                 status=status.HTTP_403_FORBIDDEN)
             if subscription.status in (*CandidateSubscription.ACTIVE, CandidateSubscription.PAID, 'past_due', 'unpaid', 'paused'):
-                return Response({'message': 'You already have this plan. You can buy the next month when it has ended.'},
+                return Response({'message': 'You already have a plan. You can choose the next one when it has ended.'},
                                 status=status.HTTP_409_CONFLICT)
-            return Response(billing.start_checkout(subscription, currency))
+            return Response(billing.start_checkout(subscription, plan, currency))
         except PaymentOnTheWay:
             return Response(PAYMENT_ON_THE_WAY, status=status.HTTP_409_CONFLICT)
         except stripe.StripeError:

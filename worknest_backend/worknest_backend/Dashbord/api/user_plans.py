@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 import stripe
 
 from careers import billing
-from careers.models import CandidateSubscription
+from careers.models import CandidatePlan, CandidateSubscription
 from payment import services
 from payment.models import EmployerSubscription, SubscriptionPlan
 from user_account.models import Candidate, Employer
@@ -30,7 +30,7 @@ def candidate_plan(plan):
     given = None if plan.status == plan.EXPIRED else plan.status == plan.GIVEN
     return {
         'type': 'candidate', 'id': plan.candidate_id, 'name': plan.candidate.user.full_name,
-        'plan': 'Pro', 'given': given, 'ends': plan.current_period_end, 'on_hold': plan.on_hold,
+        'plan': str(plan.plan or 'Plan'), 'given': given, 'ends': plan.current_period_end, 'on_hold': plan.on_hold,
         'running': plan.is_pro, 'renews': plan.is_pro and plan.status in plan.ACTIVE and not plan.cancel_at_period_end,
     }
 
@@ -42,7 +42,7 @@ class UserPlansView(APIView):
     def get(self, request):
         employers = services.running_subscriptions(('active', 'restricted')).select_related('employer__user', 'plan')
         candidates = CandidateSubscription.objects.filter(
-            status__in=(*CandidateSubscription.ACTIVE, *CandidateSubscription.ONE_MONTH)).select_related('candidate__user')
+            status__in=(*CandidateSubscription.ACTIVE, *CandidateSubscription.ONE_MONTH)).select_related('candidate__user', 'plan')
         rows = [employer_plan(plan) for plan in employers] + [candidate_plan(plan) for plan in candidates if plan.is_pro]
         return Response(sorted(rows, key=lambda row: (row['ends'] is None, row['ends'])))
 
@@ -57,7 +57,7 @@ class UserPlanView(APIView):
     def answer(self, kind, user):
         if kind == 'candidate':
             plan = CandidateSubscription.objects.filter(candidate=user).exclude(status='').first()
-            return Response({'current': candidate_plan(plan) if plan else None, 'choices': [{'id': 0, 'name': 'Pro'}]})
+            return Response({'current': candidate_plan(plan) if plan else None, 'choices': [{'id': item.id, 'name': item.name} for item in CandidatePlan.objects.all()]})
         plans = EmployerSubscription.objects.filter(employer=user).exclude(status='pending').select_related('employer__user', 'plan')
         plan = plans.filter(status__in=('active', 'restricted'), end_date__gt=timezone.now()).order_by('-end_date').first() \
             or plans.order_by('-end_date', '-id').first()
@@ -72,14 +72,13 @@ class UserPlanView(APIView):
     def post(self, request, kind, id):
         user, action = self.user_of(kind, id), request.data.get('action')
         try:
-            if action == 'give' and kind == 'candidate':
-                billing.give_pro(user)
-            elif action == 'give':
+            if action == 'give':
                 plan_id = str(request.data.get('plan_id'))
-                plan = SubscriptionPlan.objects.filter(id=plan_id).first() if plan_id.isdigit() else None
+                plans = CandidatePlan if kind == 'candidate' else SubscriptionPlan
+                plan = plans.objects.filter(id=plan_id).first() if plan_id.isdigit() else None
                 if not plan:
                     return Response({'error': 'Please choose a plan.'}, status=status.HTTP_400_BAD_REQUEST)
-                services.give_plan(user, plan)
+                (billing if kind == 'candidate' else services).give_plan(user, plan)
             elif action == 'end' and kind == 'employer':
                 services.end_plan(user)
             elif action == 'end':

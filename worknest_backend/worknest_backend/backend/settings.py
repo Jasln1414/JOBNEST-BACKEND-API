@@ -320,10 +320,8 @@ ACCOUNT_USER_MODEL_USERNAME_FIELD = None
 FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:5173').rstrip('/')
 
 # Optional. Without the secret key the site works, but nobody can buy a plan.
-# The price ID is for the candidate Pro plan; employer plans use the prices set by the admin.
+# The admin sets all prices on the site.
 STRIPE_SECRET_KEY = config('STRIPE_SECRET_KEY', default='')
-STRIPE_PRO_PRICE_ID = config('STRIPE_PRO_PRICE_ID', default='')  # in rupees
-PRO_PRICE_USD = config('PRO_PRICE_USD', default=4.99, cast=float)  # the same month, for people who pay in dollars
 # Not a secret (pk_...). With it, people pay in a box on the website; without it, on Stripe's own page.
 STRIPE_PUBLISHABLE_KEY = config('STRIPE_PUBLISHABLE_KEY', default='')
 STRIPE_WEBHOOK_SECRET = config('STRIPE_WEBHOOK_SECRET', default='')
