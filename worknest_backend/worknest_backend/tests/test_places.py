@@ -132,9 +132,19 @@ class NearbyJobTests(PortalData, TestCase):
         self.assertEqual(Jobs.objects.get(title='Tampa job').country, 'USA')
 
     def test_city_suggestions(self):
-        values = lambda **more: [s['value'] for s in self.client.get('/api/empjob/autocomplete/', {'q': 'river', **more}).json()]
-        self.assertEqual(values(), [])
-        self.assertIn('Riverside, California', values(cities=1))
+        values = lambda text, **more: [s['value'] for s in self.client.get('/api/empjob/autocomplete/', {'q': text, **more}).json()
+                                       if s['type'] == 'location']
+        self.assertEqual(values('river'), [])  # no job there
+        self.assertIn('Riverside, California', values('river', cities=1))  # for the employer
+        self.add('Second Tampa job', 'Tampa, FL')
+        self.assertEqual(values('tampa'), ['Tampa, Florida'])
+        self.assertEqual(values('florida'), ['Brandon, Florida', 'Orlando, Florida', 'Tampa, Florida'])
+        # A new job adds its place, a closed job takes it away
+        job = self.add('River job', 'Riverview, FL')
+        self.assertEqual(values('river'), ['Riverview, Florida'])
+        job.active = False
+        job.save()
+        self.assertEqual(values('river'), [])
         tampa = [s['value'] for s in self.client.get('/api/empjob/autocomplete/', {'q': 'tamp', 'cities': 1}).json() if s['type'] == 'location']
         self.assertEqual(tampa.count('Tampa, Florida'), 1)
         self.assertNotIn('TAMPA', tampa)

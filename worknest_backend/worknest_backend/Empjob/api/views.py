@@ -690,19 +690,14 @@ class JobAutocompleteView(APIView):
                 if emp:
                     suggestions.append({'type': 'company', 'value': emp})
 
-            # 3. Matching Locations (city or location)
-            cities = active_jobs.filter(
-                Q(city__icontains=query) | Q(location__icontains=query)
-            ).values_list('city', 'location').distinct()[:20]
-            job_places = [
-                place for pair in cities for place in pair
-                if place and query.lower() in place.lower()
-            ]
-            found_places = list(dict.fromkeys(job_places))[:3]
-            if request.query_params.get('cities'):  # the location field also offers cities without a job
-                cities = places.suggest(query)
-                # "Tampa, FL" of a job is already offered as "Tampa, Florida"
-                found_places = cities + [name for name in found_places if getattr(places.find(name), 'name', name) not in cities]
+            # 3. Places of the open jobs. "TAMPA" and "Tampa, FL" are both "Tampa, Florida".
+            rows = active_jobs.filter(
+                Q(city__icontains=query) | Q(state__icontains=query) | Q(location__icontains=query)
+            ).order_by('city', 'state', 'location').values_list('city', 'state', 'location').distinct()[:100]
+            found_places = list(dict.fromkeys(
+                f'{city}, {state}' if city and state else location or city for city, state, location in rows))[:7]
+            if request.query_params.get('cities'):  # an employer may post the first job in a city
+                found_places = places.suggest(query)
             for place in found_places:
                 suggestions.append({'type': 'location', 'value': place})
 
