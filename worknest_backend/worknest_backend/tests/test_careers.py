@@ -242,6 +242,57 @@ class StripePlanTests(PortalData, TestCase):
         self.event('charge.dispute.closed', {'charge': 'ch_1', 'status': 'won'})
         self.assertTrue(self.is_pro())
 
+    def test_manages_the_plan_on_the_site(self):
+        api, answers = self.api(self.cand_user), lambda data: SimpleNamespace(to_dict=lambda: data)
+        self.assertEqual([api.get(f'{PLAN}manage/').status_code, api.post(f'{PLAN}card/').status_code], [404, 404])
+        self.checkout()
+        self.pays()
+        self.event('invoice.paid', {'customer': 'cus_1'})
+        subs, v1 = self.stripe.v1.subscriptions, self.stripe.v1
+        card = {'brand': 'visa', 'last4': '1111', 'exp_month': 1, 'exp_year': 2030, 'fingerprint': 'private'}
+        subs.retrieve.return_value = answers({'default_payment_method': {'card': card}, 'cancel_at': None})
+        bill = {'id': 'in_1', 'created': 1, 'status': 'paid', 'total': 19900, 'currency': 'inr', 'hosted_invoice_url': 'https://x'}
+        v1.invoices.list.return_value = answers({'data': [bill, {**bill, 'status': 'draft'}]})
+        found = api.get(f'{PLAN}manage/').data
+        self.assertEqual(found['card'], {'brand': 'visa', 'last4': '1111', 'exp_month': 1, 'exp_year': 2030})
+        self.assertEqual([(b['amount'], b['currency'], b['status']) for b in found['bills']], [(199.0, 'INR', 'paid')])
+
+        self.pays(cancel_at_period_end=True)
+        self.assertTrue(api.post(f'{PLAN}manage/', {'action': 'cancel'}).data['cancelled'])
+        subs.update.assert_called_with('sub_1', params={'cancel_at_period_end': True})
+        self.assertTrue(self.is_pro())  # until the end of the paid time
+        self.pays()
+        self.assertFalse(api.post(f'{PLAN}manage/', {'action': 'keep'}).data['cancelled'])
+        subs.retrieve.return_value = answers({'cancel_at': 1900000000})
+        api.post(f'{PLAN}manage/', {'action': 'keep'})
+        subs.update.assert_called_with('sub_1', params={'cancel_at': ''})
+        self.assertEqual(api.post(f'{PLAN}manage/', {'action': 'delete'}).status_code, 400)
+        self.assertEqual(self.api(self.other_cand_user).post(f'{PLAN}manage/', {'action': 'cancel'}).status_code, 404)
+        self.assertEqual(self.api(self.emp_user).get(f'{PLAN}manage/').status_code, 403)
+        self.assertEqual(self.client.get(f'{PLAN}manage/').status_code, 401)
+
+    def test_changes_the_card_only_with_the_candidates_own_form(self):
+        api, answers = self.api(self.cand_user), lambda data: SimpleNamespace(to_dict=lambda: data)
+        self.checkout()
+        self.pays('past_due')
+        self.event('invoice.payment_failed', {'customer': 'cus_1'})
+        self.assertEqual(api.post(f'{PLAN}card/').data, {'url': 'https://checkout.stripe.com/x'})
+        v1 = self.stripe.v1
+        self.assertEqual(v1.checkout.sessions.create.call_args.kwargs['params']['mode'], 'setup')
+        done = {'mode': 'setup', 'customer': 'cus_1', 'setup_intent': {'payment_method': 'pm_2'}}
+        for wrong in ({'customer': 'cus_other'}, {'mode': 'payment'}, {'setup_intent': None}):
+            v1.checkout.sessions.retrieve.return_value = answers({**done, **wrong})
+            self.assertEqual(api.post(f'{PLAN}card/', {'session_id': 'cs_1'}).status_code, 400, wrong)
+        v1.subscriptions.update.assert_not_called()
+        v1.checkout.sessions.retrieve.return_value = answers(done)
+        v1.invoices.list.return_value = answers({'data': [{'id': 'in_1'}]})
+        self.assertEqual(api.post(f'{PLAN}card/', {'session_id': 'cs_1'}).status_code, 200)
+        v1.subscriptions.update.assert_called_once_with('sub_1', params={'default_payment_method': 'pm_2'})
+        v1.invoices.pay.assert_called_once_with('in_1')
+        self.pays()
+        self.assertEqual(self.event('checkout.session.completed', {'id': 'cs_1', 'mode': 'setup', 'customer': 'cus_1'}), 200)
+        self.assertTrue(self.is_pro())
+
     def test_only_candidates_and_only_when_set_up(self):
         self.assertEqual(self.checkout(self.emp_user).status_code, 403)
         self.stripe.v1.customers.create.side_effect = stripe.APIConnectionError('down')

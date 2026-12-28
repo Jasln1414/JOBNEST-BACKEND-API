@@ -138,18 +138,58 @@ class CheckoutView(APIView):
             return Response(PAYMENT_DOWN, status=status.HTTP_502_BAD_GATEWAY)
 
 
-class PortalView(APIView):
+class ManagePlanView(APIView):
+    """The candidate's own plan: the card, the bills, stopping it and taking that back."""
     permission_classes = [ProfileCompleted]
 
-    def post(self, request):
-        subscription = CandidateSubscription.objects.filter(candidate=candidate_of(request)).first()
-        if not subscription or not billing.is_available():
+    def subscription(self, request):
+        found = CandidateSubscription.objects.filter(candidate=candidate_of(request)).exclude(stripe_subscription_id='').first()
+        return found if billing.is_available() else None
+
+    def answer(self, request, work):
+        subscription = self.subscription(request)
+        if not subscription:
             return Response({'message': 'You do not have a paid plan.'}, status=status.HTTP_404_NOT_FOUND)
         try:
-            return Response({'url': billing.open_portal(subscription)})
+            return work(subscription)
+        except stripe.InvalidRequestError:
+            logger.exception('Stripe refused a change of plan %s', subscription.pk)
+            return Response({'message': 'This is not possible for your plan now. Please reload the page.'},
+                            status=status.HTTP_400_BAD_REQUEST)
         except stripe.StripeError:
-            logger.exception('Could not open the Stripe portal')
-            return Response(PAYMENT_DOWN, status=status.HTTP_502_BAD_GATEWAY)
+            logger.exception('Stripe could not be asked about plan %s', subscription.pk)
+            return Response({'message': 'The payment service is not available right now. Please try again later.'},
+                            status=status.HTTP_502_BAD_GATEWAY)
+
+    def get(self, request):
+        return self.answer(request, lambda subscription: Response(billing.details(subscription)))
+
+    def post(self, request):
+        action = request.data.get('action')
+        if action not in ('cancel', 'keep'):
+            return Response({'message': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        def change(subscription):
+            billing.set_cancelled(subscription, action == 'cancel')
+            return Response({'cancelled': subscription.cancel_at_period_end, 'ends': subscription.current_period_end})
+        return self.answer(request, change)
+
+
+class ChangeCardView(ManagePlanView):
+    def get(self, request):
+        return Response(status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def post(self, request):
+        """Without a session a form for the card is opened; with one, the card that was entered is used."""
+        session = str(request.data.get('session_id') or '')
+
+        def change(subscription):
+            if not session:
+                return Response(billing.start_card_change(subscription))
+            if not billing.finish_card_change(subscription, session):
+                return Response({'message': 'The new card was not saved. Please try again.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'status': subscription.status})
+        return self.answer(request, change)
 
 
 class StripeWebhook(APIView):

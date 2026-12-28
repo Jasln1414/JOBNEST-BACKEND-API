@@ -5,11 +5,16 @@ kept in memory, so run only one server process and never use this file on a real
 
     python manage.py runserver 127.0.0.1:8765 --settings=backend.local_settings
 """
+import sys
+
 from .settings import *  # noqa: F401,F403
-from .settings import BASE_DIR, EMAIL_HOST_USER
+from .settings import BASE_DIR, DATABASES, EMAIL_HOST_USER
 
 DEBUG = True
 ALLOWED_HOSTS = ['localhost', '127.0.0.1']
+if 'runserver' in sys.argv:  # faster, see settings.py
+    DATABASES['default'].update(
+        OPTIONS={'pool': {'min_size': 2, 'max_size': 10, 'timeout': 10}}, CONN_HEALTH_CHECKS=True)
 
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 CHANNEL_LAYERS = {'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}}

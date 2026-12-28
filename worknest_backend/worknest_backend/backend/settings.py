@@ -165,9 +165,13 @@ DATABASES = {
         'PASSWORD': config('DB_PASSWORD'),
         'HOST': config('DB_HOST', default='db'),
         'PORT': config('DB_PORT', default='5432'),
-
     }
 }
+# Keeps a few database connections open instead of making a new one for every request.
+# Only for the web server: Celery copies its process, and an open pool does not survive that.
+if config('DB_POOL', default=False, cast=bool):
+    DATABASES['default']['OPTIONS'] = {'pool': {'min_size': 2, 'max_size': 10, 'timeout': 10}}
+    DATABASES['default']['CONN_HEALTH_CHECKS'] = True  # a connection the database has closed is replaced
 
 
 

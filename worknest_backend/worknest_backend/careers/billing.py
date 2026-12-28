@@ -86,18 +86,81 @@ def start_checkout(subscription):
     }))
 
 
-def open_portal(subscription):
-    """Stripe's own page to cancel, change the card or see invoices."""
-    return client().v1.billing_portal.sessions.create(params={
+def details(subscription):
+    """The card that is charged and the latest bills."""
+    stripe_api = client().v1
+    plan = stripe_api.subscriptions.retrieve(
+        subscription.stripe_subscription_id, params={'expand': ['default_payment_method']}).to_dict()
+    card = (plan.get('default_payment_method') or {}).get('card')
+    if not card:
+        customer = stripe_api.customers.retrieve(
+            subscription.stripe_customer_id, params={'expand': ['invoice_settings.default_payment_method']}).to_dict()
+        card = ((customer.get('invoice_settings') or {}).get('default_payment_method') or {}).get('card')
+    bills = stripe_api.invoices.list(params={'customer': subscription.stripe_customer_id, 'limit': 12}).to_dict()['data']
+    return {
+        'card': card and {name: card[name] for name in ('brand', 'last4', 'exp_month', 'exp_year')},
+        'bills': [{
+            'id': bill['id'], 'date': datetime.fromtimestamp(bill['created'], timezone.utc), 'status': bill['status'],
+            'amount': bill['total'] / 100, 'currency': bill['currency'].upper(), 'receipt': bill.get('hosted_invoice_url'),
+        } for bill in bills if bill['status'] != 'draft'],
+    }
+
+
+def set_cancelled(subscription, cancelled):
+    """Stop at the end of the paid time, or take that back."""
+    subscriptions = client().v1.subscriptions
+    params = {'cancel_at_period_end': cancelled}
+    # Stripe's own page can set an end date instead.
+    if not cancelled and subscriptions.retrieve(subscription.stripe_subscription_id).to_dict().get('cancel_at'):
+        params = {'cancel_at': ''}
+    subscriptions.update(subscription.stripe_subscription_id, params=params)
+    return refresh(subscription)
+
+
+def start_card_change(subscription):
+    page = f'{settings.FRONTEND_URL}/candidate/plans'
+    return opened(client().v1.checkout.sessions.create(params={
+        'mode': 'setup',
+        'currency': price()['currency'].lower(),
         'customer': subscription.stripe_customer_id,
-        'return_url': f'{settings.FRONTEND_URL}/candidate/plans',
-    }).url
+        **place(f'{page}?card={{CHECKOUT_SESSION_ID}}', page),
+        'integration_identifier': CHECKOUT_LABEL,
+        'branding_settings': look(),
+        'custom_text': note('This card is used for Pro from now on. A payment that failed before is tried again with it.'),
+    }))
+
+
+def finish_card_change(subscription, session_id):
+    """Use the new card. Returns False when Stripe has not saved one for this candidate."""
+    stripe_api = client().v1
+    session = stripe_api.checkout.sessions.retrieve(session_id, params={'expand': ['setup_intent']}).to_dict()
+    card = (session.get('setup_intent') or {}).get('payment_method')
+    if session['mode'] != 'setup' or session.get('customer') != subscription.stripe_customer_id or not card:
+        return False
+    stripe_api.customers.update(subscription.stripe_customer_id, params={'invoice_settings': {'default_payment_method': card}})
+    refresh(subscription)
+    if subscription.status not in ('', 'canceled', 'incomplete_expired'):
+        stripe_api.subscriptions.update(subscription.stripe_subscription_id, params={'default_payment_method': card})
+    if subscription.status in ('past_due', 'unpaid'):
+        unpaid = stripe_api.invoices.list(params={'subscription': subscription.stripe_subscription_id, 'status': 'open'})
+        for bill in unpaid.to_dict()['data']:
+            try:
+                stripe_api.invoices.pay(bill['id'])
+            except stripe.CardError:
+                logger.info('The new card of customer %s was refused', subscription.stripe_customer_id)
+                break
+        refresh(subscription)
+    return True
 
 
 def handle_event(event):
     kind, item = event['type'], event['data']['object']
     if kind.startswith('checkout.session.') and item.get('mode') == 'payment':
         employer_plans.handle_checkout_event(item['id'])
+    elif kind == 'checkout.session.completed' and item.get('mode') == 'setup':
+        subscription = CandidateSubscription.objects.filter(stripe_customer_id=item.get('customer') or '').first()
+        if subscription:
+            finish_card_change(subscription, item['id'])
     elif kind in SUBSCRIPTION_EVENTS:
         subscription = CandidateSubscription.objects.filter(stripe_customer_id=item.get('customer') or '').first()
         if subscription:

@@ -20,7 +20,7 @@ services:
              echo 'Collecting static files...' &&
              python manage.py collectstatic --noinput &&
              echo 'Starting Django server...' &&
-             daphne -b 0.0.0.0 -p 8000 backend.asgi:application"
+             DB_POOL=True daphne -b 0.0.0.0 -p 8000 backend.asgi:application"
     volumes:
       - .:/app
       - static_volume:/app/worknest_backend/staticfiles
