@@ -15,7 +15,7 @@ for _name in (
 from .settings import *  # noqa: E402,F401,F403
 
 # Real keys in .env must never be used by a test run.
-STRIPE_SECRET_KEY = STRIPE_PRO_PRICE_ID = STRIPE_WEBHOOK_SECRET = ANTHROPIC_API_KEY = BREVO_API_KEY = ''
+STRIPE_SECRET_KEY = STRIPE_PUBLISHABLE_KEY = STRIPE_PRO_PRICE_ID = STRIPE_WEBHOOK_SECRET = ANTHROPIC_API_KEY = BREVO_API_KEY = ''
 
 ZEGO_APP_ID = 1234567890
 ZEGO_SERVER_SECRET = 'test-only-secret-of-32-characters'[:32]

@@ -319,6 +319,8 @@ FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:5173').rstrip('/
 # The price ID is for the candidate Pro plan; employer plans use the prices set by the admin.
 STRIPE_SECRET_KEY = config('STRIPE_SECRET_KEY', default='')
 STRIPE_PRO_PRICE_ID = config('STRIPE_PRO_PRICE_ID', default='')
+# Not a secret (pk_...). With it, people pay in a box on the website; without it, on Stripe's own page.
+STRIPE_PUBLISHABLE_KEY = config('STRIPE_PUBLISHABLE_KEY', default='')
 STRIPE_WEBHOOK_SECRET = config('STRIPE_WEBHOOK_SECRET', default='')
 # The logo on Stripe's payment page. Stripe must be able to open it, so an address on this computer does not work.
 PAYMENT_ICON_URL = config('PAYMENT_ICON_URL', default=(

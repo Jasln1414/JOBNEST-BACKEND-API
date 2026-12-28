@@ -11,9 +11,24 @@ def look():
         'border_style': 'rounded',
         'font_family': 'be_vietnam_pro',
     }
-    if settings.PAYMENT_ICON_URL:
+    # Stripe refuses a logo inside the box, which shows its own.
+    if settings.PAYMENT_ICON_URL and not settings.STRIPE_PUBLISHABLE_KEY:
         branding['icon'] = {'type': 'url', 'url': settings.PAYMENT_ICON_URL}
     return branding
+
+
+def place(done, cancelled):
+    """Where people pay: in a box on the website, or on Stripe's own page when the publishable key is missing."""
+    if settings.STRIPE_PUBLISHABLE_KEY:
+        return {'ui_mode': 'embedded_page', 'return_url': done}
+    return {'success_url': done, 'cancel_url': cancelled}
+
+
+def opened(session):
+    """What the website needs to show the payment that was just opened."""
+    if settings.STRIPE_PUBLISHABLE_KEY:
+        return {'client_secret': session.client_secret, 'publishable_key': settings.STRIPE_PUBLISHABLE_KEY}
+    return {'url': session.url}
 
 
 def note(text):

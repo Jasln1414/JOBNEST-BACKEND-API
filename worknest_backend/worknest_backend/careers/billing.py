@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.cache import cache
 
 from payment import services as employer_plans
-from payment.branding import look, note
+from payment.branding import look, note, opened, place
 from .models import CandidateSubscription
 
 logger = logging.getLogger(__name__)
@@ -74,17 +74,16 @@ def start_checkout(subscription):
     for old in sessions.list(params={'customer': subscription.stripe_customer_id, 'status': 'open'}).to_dict()['data']:
         sessions.expire(old['id'])
     page = f'{settings.FRONTEND_URL}/candidate/plans'
-    return sessions.create(params={
+    return opened(sessions.create(params={
         'mode': 'subscription',
         'customer': subscription.stripe_customer_id,
         'line_items': [{'price': settings.STRIPE_PRO_PRICE_ID, 'quantity': 1}],
-        'success_url': f'{page}?payment=done',
-        'cancel_url': f'{page}?payment=cancelled',
+        **place(f'{page}?payment=done', f'{page}?payment=cancelled'),
         'integration_identifier': CHECKOUT_LABEL,
         'branding_settings': look(),
         'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
         'custom_text': note('Pro starts as soon as the payment is confirmed. You can cancel at any time under My Plan.'),
-    }).url
+    }))
 
 
 def open_portal(subscription):

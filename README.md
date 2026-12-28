@@ -49,6 +49,7 @@ With Docker: `docker compose up --build`
 | `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | Sending codes. For Gmail, use an app password |
 | `CLOUDINARY_*` | Pictures |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | All payments |
+| `STRIPE_PUBLISHABLE_KEY` | Paying in a box on the site. Without it, Stripe's own page opens |
 | `STRIPE_PRO_PRICE_ID` | Candidate Pro plan |
 | `ANTHROPIC_API_KEY` | Resume advice by Claude. Without it, keywords are compared |
 | `ZEGO_*` | Video interviews |

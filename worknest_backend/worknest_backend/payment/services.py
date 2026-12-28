@@ -10,7 +10,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from user_account.models import Employer
-from .branding import look, note
+from .branding import look, note, opened, place
 from .models import EmployerSubscription, Payment
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ def plan_text(plan):
 
 
 def start_order(user, employer, plan):
-    """Open a Stripe payment page. The current plan is not touched until the payment is confirmed."""
+    """Open a Stripe payment. The current plan is not touched until the payment is confirmed."""
     if check_pending(employer, close=True):
         raise AlreadyPaid
     page = f'{settings.FRONTEND_URL}/employer/subscriptions'
@@ -59,8 +59,7 @@ def start_order(user, employer, plan):
             'unit_amount': to_paise(plan.price),
             'product_data': {'name': f'WorkNest {plan.get_name_display()} plan', 'description': plan_text(plan)},
         }}],
-        'success_url': f'{page}?session_id={{CHECKOUT_SESSION_ID}}',
-        'cancel_url': f'{page}?payment=cancelled',
+        **place(f'{page}?session_id={{CHECKOUT_SESSION_ID}}', f'{page}?payment=cancelled'),
         'integration_identifier': CHECKOUT_LABEL,
         'branding_settings': look(),
         'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
@@ -76,7 +75,7 @@ def start_order(user, employer, plan):
             employer=employer, plan=plan, payment=payment, status='pending',
             reference=f'sub_{uuid.uuid4().hex[:14]}',
             start_date=now, end_date=now + timedelta(days=plan.duration), job_limit=plan.job_limit)
-    return session.url
+    return opened(session)
 
 
 @transaction.atomic

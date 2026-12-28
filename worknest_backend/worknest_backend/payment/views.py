@@ -50,7 +50,7 @@ def order_response(request, employer, plan):
         return Response({'message': 'Card payments are not set up on this site yet.'},
                         status=status.HTTP_503_SERVICE_UNAVAILABLE)
     try:
-        return Response({'url': services.start_order(request.user, employer, plan)}, status=status.HTTP_201_CREATED)
+        return Response(services.start_order(request.user, employer, plan), status=status.HTTP_201_CREATED)
     except services.AlreadyPaid:
         return Response({'message': 'Your earlier payment has just been confirmed and your plan is active. '
                                     'Reload the page to see it.'}, status=status.HTTP_409_CONFLICT)

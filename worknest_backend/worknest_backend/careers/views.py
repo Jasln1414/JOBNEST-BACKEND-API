@@ -132,7 +132,7 @@ class CheckoutView(APIView):
             if subscription.status in (*CandidateSubscription.ACTIVE, 'past_due', 'unpaid', 'paused'):
                 return Response({'message': 'You already have this plan. Use "Manage plan" to change it.'},
                                 status=status.HTTP_409_CONFLICT)
-            return Response({'url': billing.start_checkout(subscription)})
+            return Response(billing.start_checkout(subscription))
         except stripe.StripeError:
             logger.exception('Could not open the payment page for candidate %s', candidate.pk)
             return Response(PAYMENT_DOWN, status=status.HTTP_502_BAD_GATEWAY)

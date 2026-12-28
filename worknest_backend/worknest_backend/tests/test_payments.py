@@ -42,7 +42,7 @@ class PaymentTests(PortalData, TestCase):
     def open_page(self, params):
         key = f'cs_{len(self.pages)}'
         self.pages[key] = {'id': key, 'status': 'open', 'payment_status': 'unpaid'}
-        return SimpleNamespace(id=key, url=f'https://checkout.stripe.com/{key}')
+        return SimpleNamespace(id=key, url=f'https://checkout.stripe.com/{key}', client_secret=f'{key}_secret')
 
     def order(self, plan, user=None):
         return self.api(user or self.emp_user).post('/api/payment/subscription/create/', {'plan_id': plan.id}, format='json')
@@ -97,6 +97,18 @@ class PaymentTests(PortalData, TestCase):
         self.assertNotIn('payment_method_types', sent)
         with override_settings(STRIPE_SECRET_KEY=''):
             self.assertEqual(self.order(self.basic).status_code, 503)
+
+    def test_pays_in_a_box_on_the_site_when_the_key_is_set(self):
+        with override_settings(STRIPE_PUBLISHABLE_KEY='pk_test_x'):
+            response = self.order(self.basic)
+        self.assertEqual(response.data, {'client_secret': 'cs_0_secret', 'publishable_key': 'pk_test_x'})
+        sent = self.gateway.v1.checkout.sessions.create.call_args.kwargs['params']
+        self.assertEqual(sent['ui_mode'], 'embedded_page')
+        self.assertIn('?session_id={CHECKOUT_SESSION_ID}', sent['return_url'])
+        self.assertFalse({'success_url', 'cancel_url'} & set(sent))  # Stripe refuses these here
+        self.assertNotIn('icon', sent['branding_settings'])
+        self.pay('cs_0')
+        self.assertEqual(self.verify('cs_0').status_code, 200)
 
     def test_unpaid_orders_change_nothing(self):
         before = self.buy(self.basic)
