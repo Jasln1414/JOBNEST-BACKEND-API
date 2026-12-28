@@ -10,6 +10,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from user_account.models import Employer
+from .branding import look, note
 from .models import EmployerSubscription, Payment
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,11 @@ def running_subscriptions(statuses=('active',)):
         status__in=statuses, end_date__gt=timezone.now()).order_by('-end_date', '-id')
 
 
+def plan_text(plan):
+    jobs = 'Unlimited jobs' if plan.job_limit == UNLIMITED else f"{plan.job_limit} job{'' if plan.job_limit == 1 else 's'}"
+    return f'{jobs} to post, for {plan.duration} days. One payment, it does not renew by itself.'
+
+
 def start_order(user, employer, plan):
     """Open a Stripe payment page. The current plan is not touched until the payment is confirmed."""
     if check_pending(employer, close=True):
@@ -51,11 +57,14 @@ def start_order(user, employer, plan):
         'line_items': [{'quantity': 1, 'price_data': {
             'currency': 'inr',
             'unit_amount': to_paise(plan.price),
-            'product_data': {'name': f'WorkNest {plan.get_name_display()} plan, {plan.duration} days'},
+            'product_data': {'name': f'WorkNest {plan.get_name_display()} plan', 'description': plan_text(plan)},
         }}],
         'success_url': f'{page}?session_id={{CHECKOUT_SESSION_ID}}',
         'cancel_url': f'{page}?payment=cancelled',
         'integration_identifier': CHECKOUT_LABEL,
+        'branding_settings': look(),
+        'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
+        'custom_text': note('Your plan starts as soon as the payment is confirmed. Days and jobs you have left are added to it.'),
     })
     now = timezone.now()
     with transaction.atomic():

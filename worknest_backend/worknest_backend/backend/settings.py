@@ -320,6 +320,9 @@ FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:5173').rstrip('/
 STRIPE_SECRET_KEY = config('STRIPE_SECRET_KEY', default='')
 STRIPE_PRO_PRICE_ID = config('STRIPE_PRO_PRICE_ID', default='')
 STRIPE_WEBHOOK_SECRET = config('STRIPE_WEBHOOK_SECRET', default='')
+# The logo on Stripe's payment page. Stripe must be able to open it, so an address on this computer does not work.
+PAYMENT_ICON_URL = config('PAYMENT_ICON_URL', default=(
+    'https://cdn.jsdelivr.net/gh/Jasln1414/JOBNEST-FRONTEND@34573b0186237730d16cb525aecb493427e0fb0b/src/assets/logo-mark.png'))
 
 # Optional. Without it the resume check compares keywords instead of asking Claude.
 ANTHROPIC_API_KEY = config('ANTHROPIC_API_KEY', default='')

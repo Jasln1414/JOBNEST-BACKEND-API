@@ -90,6 +90,10 @@ class PaymentTests(PortalData, TestCase):
         sent = self.gateway.v1.checkout.sessions.create.call_args.kwargs['params']
         price = sent['line_items'][0]['price_data']
         self.assertEqual((sent['mode'], price['currency'], price['unit_amount']), ('payment', 'inr', 9999))
+        self.assertEqual(price['product_data'], {
+            'name': 'WorkNest Basic plan', 'description': '3 jobs to post, for 30 days. One payment, it does not renew by itself.'})
+        self.assertEqual((sent['branding_settings']['display_name'], sent['adaptive_pricing']), ('WorkNest', {'enabled': False}))
+        self.assertTrue(sent['branding_settings']['icon']['url'].startswith('https://'))
         self.assertNotIn('payment_method_types', sent)
         with override_settings(STRIPE_SECRET_KEY=''):
             self.assertEqual(self.order(self.basic).status_code, 503)

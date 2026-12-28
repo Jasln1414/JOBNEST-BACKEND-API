@@ -203,6 +203,7 @@ class StripePlanTests(PortalData, TestCase):
         sent = self.stripe.v1.checkout.sessions.create.call_args.kwargs['params']
         self.assertEqual((sent['mode'], sent['customer'], sent['line_items']), ('subscription', 'cus_1', [{'price': 'price_1', 'quantity': 1}]))
         self.assertNotIn('payment_method_types', sent)
+        self.assertEqual(sent['branding_settings']['display_name'], 'WorkNest')
         self.stripe.v1.checkout.sessions.expire.assert_called_once_with('cs_old')
         self.assertFalse(self.is_pro())
         self.pays()

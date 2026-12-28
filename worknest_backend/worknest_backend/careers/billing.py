@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.cache import cache
 
 from payment import services as employer_plans
+from payment.branding import look, note
 from .models import CandidateSubscription
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,9 @@ def start_checkout(subscription):
         'success_url': f'{page}?payment=done',
         'cancel_url': f'{page}?payment=cancelled',
         'integration_identifier': CHECKOUT_LABEL,
+        'branding_settings': look(),
+        'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
+        'custom_text': note('Pro starts as soon as the payment is confirmed. You can cancel at any time under My Plan.'),
     }).url
 
 
