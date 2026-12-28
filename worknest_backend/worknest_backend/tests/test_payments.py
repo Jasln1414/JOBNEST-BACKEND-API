@@ -8,9 +8,10 @@ import stripe
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from chat.models import Notifications
 from Empjob.models import Jobs
 from payment.models import EmployerSubscription, Payment, SubscriptionPlan
-from payment.services import to_paise
+from payment.services import give_plan, to_paise
 from payment.tasks import expire_subscriptions
 from .base import PortalData
 
@@ -77,6 +78,9 @@ class PaymentTests(PortalData, TestCase):
     def use(self, jobs):
         EmployerSubscription.objects.filter(status='active').update(subscribed_job=jobs)
 
+    def finish(self):
+        EmployerSubscription.objects.filter(status='active').update(end_date=timezone.now() - timedelta(minutes=1))
+
     def days_left(self, subscription):
         return round((subscription.end_date - timezone.now()) / timedelta(days=1))
 
@@ -112,14 +116,13 @@ class PaymentTests(PortalData, TestCase):
 
     def test_unpaid_orders_change_nothing(self):
         before = self.buy(self.basic)
+        self.finish()
         self.assertEqual(self.verify(self.start(self.premium)).status_code, 202)
         renew = self.api(self.emp_user).post(
             '/api/payment/subscription/renew/', {'sub_id': before.reference}, format='json')
         self.assertEqual(renew.status_code, 201)
         self.assertEqual(self.pages['cs_1']['status'], 'expired')  # only one payment page stays open
-        after = self.running()
-        self.assertEqual((after.id, after.end_date, after.job_limit), (before.id, before.end_date, 3))
-        self.assertTrue(self.usage()['has_active_subscription'])
+        self.assertFalse(self.usage()['has_active_subscription'])
 
     def test_only_a_genuine_payment_by_the_owner_counts(self):
         key = self.start(self.basic)
@@ -152,22 +155,33 @@ class PaymentTests(PortalData, TestCase):
         self.event('charge.refunded', {'refunded': True, 'payment_intent': 'pi_cs_0'})
         self.assertEqual(state(), 'inactive')
 
-    def test_renewing_and_changing_plan_keep_what_is_left(self):
-        self.buy(self.basic)
-        self.use(1)
-        renewed = self.buy(self.basic)
-        self.assertEqual((self.days_left(renewed), renewed.job_limit, renewed.subscribed_job), (60, 5, 0))
-        self.use(5)
-        upgraded = self.buy(self.premium)
-        self.assertEqual((upgraded.plan, self.days_left(upgraded), upgraded.job_limit), (self.premium, 90, 10))
+    def test_the_next_plan_only_when_the_last_has_ended(self):
+        first = self.buy(self.basic)
+        self.use(3)  # also with no jobs left
+        renew = lambda: self.api(self.emp_user).post(
+            '/api/payment/subscription/renew/', {'sub_id': first.reference}, format='json').status_code
+        self.assertEqual((self.order(self.basic).status_code, self.order(self.premium).status_code, renew()), (409, 409, 409))
+        self.assertEqual(len(self.pages), 1)
+        self.finish()
+        second = self.buy(self.premium)
+        self.assertEqual((self.days_left(second), second.job_limit, second.subscribed_job), (30, 10, 0))
         self.assertEqual(self.usage()['subscription_plan_id'], self.premium.id)
+
+    def test_a_plan_given_during_a_payment_is_not_lost(self):
+        key = self.start(self.premium)
+        give_plan(self.employer, self.basic)
+        self.use(1)
+        self.pay(key)
+        self.verify(key)
+        plan = self.running()
+        self.assertEqual((plan.plan, self.days_left(plan), plan.job_limit), (self.premium, 60, 12))
 
     def test_unlimited_stays_unlimited(self):
         SubscriptionPlan.objects.filter(id=self.premium.id).update(job_limit=9999)
         self.premium.refresh_from_db()
-        self.buy(self.basic)
         self.assertEqual(self.buy(self.premium).job_limit, 9999)
         self.assertEqual(self.usage()['remaining_jobs'], 'Unlimited')
+        self.finish()
         self.assertEqual(self.buy(self.basic).job_limit, 3)
 
     def test_editing_a_plan_does_not_change_an_order_in_progress(self):
@@ -179,11 +193,14 @@ class PaymentTests(PortalData, TestCase):
 
     def test_expired_plan_can_be_renewed(self):
         old = self.buy(self.basic)
-        EmployerSubscription.objects.update(end_date=timezone.now() - timedelta(days=1))
-        usage = self.usage()  # the status still says "active" until the hourly task runs
+        self.assertEqual(expire_subscriptions(), '0 subscriptions expired.')
+        self.finish()
+        told = lambda: Notifications.objects.filter(user=self.emp_user, message__startswith='Your Basic plan has ended').count()
+        self.assertEqual([expire_subscriptions(), told(), expire_subscriptions(), told()],
+                         ['1 subscriptions expired.', 1, '0 subscriptions expired.', 1])
+        usage = self.usage()
         self.assertEqual((usage['has_active_subscription'], usage['renewal_subscription_id'], usage['renewal_subscription_plan']),
                          (False, old.reference, 'basic'))
-        expire_subscriptions()
         old.refresh_from_db()
         self.assertEqual(old.status, 'inactive')
         self.assertEqual(self.days_left(self.buy(self.basic)), 30)
@@ -218,6 +235,8 @@ class PaymentTests(PortalData, TestCase):
         post = lambda: self.api(self.emp_user).post('/api/empjob/postjob/', data, format='json').status_code
         self.assertEqual((post(), post()), (201, 403))
         self.assertEqual(Jobs.objects.filter(title='T').count(), 1)
+        self.finish()
+        self.assertEqual(post(), 402)  # no plan
         self.buy(self.premium)
         self.assertEqual(post(), 201)
 
@@ -236,8 +255,9 @@ class PaymentTests(PortalData, TestCase):
 
     def test_reports_ignore_unpaid_orders(self):
         self.buy(self.basic)
+        self.finish()
+        self.start(self.premium)
         self.buy(self.basic)
-        self.order(self.premium)
         report = self.api(self.admin).get('/dashboard/salesReport/').data
         self.assertEqual((report['total_revenue'], report['total_subscribers'], report['activeSubscribers'], len(report['sales'])),
                          (199.98, 1, 1, 2))

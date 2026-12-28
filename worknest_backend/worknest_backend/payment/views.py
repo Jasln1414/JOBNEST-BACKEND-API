@@ -41,11 +41,14 @@ class SubscriptionPlansList(APIView):
 
 
 def order_response(request, employer, plan):
-    """Shared by a first purchase, a renewal and a change of plan."""
+    """Shared by a first purchase and a renewal. The next plan can only be bought when the last one has ended."""
     current = services.running_subscriptions(('active', 'restricted')).filter(employer=employer).first()
     if current and current.status == 'restricted':
         return Response({'message': 'Your subscription is restricted. Please contact support before paying.'},
                         status=status.HTTP_403_FORBIDDEN)
+    if current:
+        return Response({'message': f'Your {current.plan.get_name_display()} plan runs until {services.day(current.end_date)}. '
+                                    'You can choose the next plan when it has ended.'}, status=status.HTTP_409_CONFLICT)
     if not settings.STRIPE_SECRET_KEY:
         return Response({'message': 'Card payments are not set up on this site yet.'},
                         status=status.HTTP_503_SERVICE_UNAVAILABLE)

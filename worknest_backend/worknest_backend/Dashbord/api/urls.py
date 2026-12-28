@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import path, re_path
 
 from .views import (
     HomeView, CandidateView, EmployerView, CandidateListView, EmployerListView,
@@ -7,6 +7,7 @@ from .views import (
     ApplicationStatsView, SalesReportView, SubscriptionGrowthReportView,
     SubscriptionPlanListView, SubscriptionPlanUpdateView, SubscriptionPlanDeleteView,CandidateAppliedJobsView
 )
+from .user_plans import UserPlansView, UserPlanView
 
 # URL patterns for the application
 urlpatterns = [
@@ -37,6 +38,8 @@ urlpatterns = [
     path('subscription-growth/', SubscriptionGrowthReportView.as_view(), name='subscription-growth-report'),
 
     # ------------------- Subscription Plans -------------------
+    path('user-plans/', UserPlansView.as_view(), name='user-plans'),
+    re_path(r'^user-plans/(?P<kind>candidate|employer)/(?P<id>\d+)/$', UserPlanView.as_view(), name='user-plan'),
     path('subscription/plans/', SubscriptionPlanListView.as_view(), name='list-subscription-plans'),
     path('subscription/plans/<int:pk>/', SubscriptionPlanUpdateView.as_view(), name='update-subscription-plan'),
     path('subscription/plans/<int:pk>/delete/', SubscriptionPlanDeleteView.as_view(), name='delete-subscription-plan'),

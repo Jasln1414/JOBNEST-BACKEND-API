@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from Empjob.models import Jobs
+from payment.services import day
 from user_account.models import Candidate
 from . import ai, billing
 from .models import CandidateSubscription, SkillCheck
@@ -97,7 +98,10 @@ class PlanView(APIView):
     def get(self, request):
         """With ?refresh=1 (back from the payment page) Stripe is asked first."""
         candidate = candidate_of(request)
-        subscription = CandidateSubscription.objects.filter(candidate=candidate).first()
+        mine = CandidateSubscription.objects.filter(candidate=candidate)
+        billing.expire(mine)  # also works when the hourly task is not running
+        subscription = mine.first()
+        given = bool(subscription and subscription.status == subscription.GIVEN)
         price = None
         if billing.is_available():
             try:
@@ -112,7 +116,9 @@ class PlanView(APIView):
             'on_hold': bool(subscription and subscription.on_hold),
             'ends': subscription.current_period_end if subscription else None,
             'cancelled': bool(subscription and subscription.cancel_at_period_end),
-            'can_manage': bool(subscription and subscription.stripe_subscription_id and billing.is_available()),
+            'given': given,
+            'can_manage': bool(subscription and subscription.stripe_subscription_id and billing.is_available()
+                               and subscription.status not in (subscription.GIVEN, subscription.EXPIRED)),
         })
 
 
@@ -124,6 +130,10 @@ class CheckoutView(APIView):
         if not billing.is_available():
             return Response({'message': 'Card payments are not set up on this site yet.'},
                             status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        given = CandidateSubscription.objects.filter(candidate=candidate, status=CandidateSubscription.GIVEN).first()
+        if given and given.is_pro:
+            return Response({'message': f'You have Pro until {day(given.current_period_end)}. You can buy it when that has ended.'},
+                            status=status.HTTP_409_CONFLICT)
         try:
             subscription = billing.refresh(billing.customer_of(candidate))
             if subscription.on_hold:
@@ -143,7 +153,8 @@ class ManagePlanView(APIView):
     permission_classes = [ProfileCompleted]
 
     def subscription(self, request):
-        found = CandidateSubscription.objects.filter(candidate=candidate_of(request)).exclude(stripe_subscription_id='').first()
+        found = CandidateSubscription.objects.filter(candidate=candidate_of(request)).exclude(
+            stripe_subscription_id='').exclude(status__in=(CandidateSubscription.GIVEN, CandidateSubscription.EXPIRED)).first()
         return found if billing.is_available() else None
 
     def answer(self, request, work):

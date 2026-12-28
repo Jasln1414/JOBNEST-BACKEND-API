@@ -84,7 +84,7 @@ class JobListTests(PortalData, TestCase):
         from backend.celery_app import app
         app.loader.import_default_modules()
         planned = {entry['task'] for entry in app.conf.beat_schedule.values()}
-        self.assertEqual(planned, {'payment.tasks.expire_subscriptions', 'Empjob.tasks.deactivate_expired_jobs'})
+        self.assertEqual(planned, {'payment.tasks.expire_subscriptions', 'careers.tasks.expire_pro', 'Empjob.tasks.deactivate_expired_jobs'})
         self.assertLessEqual(planned, set(app.tasks))
         Jobs.objects.filter(id=self.expired.id).update(active=True, applyBefore=timezone.now().date() - timedelta(days=3))
         app.tasks['Empjob.tasks.deactivate_expired_jobs'].apply()

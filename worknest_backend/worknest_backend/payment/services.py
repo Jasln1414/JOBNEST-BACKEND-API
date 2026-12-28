@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from chat.utils import notify_user
 from user_account.models import Employer
 from .branding import look, note, opened, place
 from .models import EmployerSubscription, Payment
@@ -23,6 +24,15 @@ CHECKOUT_LABEL = 'worknest-employer-vbtnqzle'  # finds these payments in the Str
 
 class AlreadyPaid(Exception):
     """An earlier payment has just been confirmed, so a new one is not started."""
+
+
+class StillRunning(Exception):
+    """The next plan can only start when the last one has ended."""
+
+
+def day(moment):
+    moment = timezone.localtime(moment)
+    return f'{moment:%B} {moment.day}, {moment.year}'
 
 
 def stripe_client():
@@ -63,7 +73,7 @@ def start_order(user, employer, plan):
         'integration_identifier': CHECKOUT_LABEL,
         'branding_settings': look(),
         'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
-        'custom_text': note('Your plan starts as soon as the payment is confirmed. Days and jobs you have left are added to it.'),
+        'custom_text': note('Your plan starts as soon as the payment is confirmed. It ends by itself, nothing more is charged.'),
     })
     now = timezone.now()
     with transaction.atomic():
@@ -82,7 +92,8 @@ def start_order(user, employer, plan):
 def activate(payment_id):
     """Switch on the plan behind a confirmed payment. Safe to call more than once.
 
-    Days and jobs left on the running plan are added to the new one.
+    A plan can only be bought when none is running, but an admin may have given one while the payment was open.
+    Its days and jobs are then added to the new one, so nothing is lost.
     """
     employer_id = Payment.objects.values_list('employer_id', flat=True).get(id=payment_id)
     Employer.objects.select_for_update().get(id=employer_id)  # one activation at a time
@@ -109,6 +120,42 @@ def activate(payment_id):
     subscription.end_date = end_date
     subscription.save()
     return subscription
+
+
+@transaction.atomic
+def give_plan(employer, plan):
+    """A plan without a payment, from an admin. It ends by itself, like one that was bought."""
+    Employer.objects.select_for_update().get(id=employer.id)  # one activation at a time
+    if running_subscriptions(('active', 'restricted')).filter(employer=employer).exists():
+        raise StillRunning
+    now = timezone.now()
+    EmployerSubscription.objects.filter(employer=employer, status='active').update(status='inactive')
+    subscription = EmployerSubscription.objects.create(
+        employer=employer, plan=plan, status='active', reference=f'given_{uuid.uuid4().hex[:14]}',
+        start_date=now, end_date=now + timedelta(days=plan.duration), job_limit=plan.job_limit)
+    notify_user(employer.user, f'You have the {plan.get_name_display()} plan until {day(subscription.end_date)}.')
+    return subscription
+
+
+def end_plan(employer):
+    """Ends the running plan today. Returns False when there is none."""
+    return bool(running_subscriptions(('active', 'restricted')).filter(employer=employer).order_by().update(
+        status='inactive', end_date=timezone.now()))
+
+
+def expire(subscriptions=None):
+    """Tidies plans that are over and tells the employer. Every check also looks at the end date. Returns how many ended."""
+    if subscriptions is None:
+        subscriptions = EmployerSubscription.objects.all()
+    ended = 0
+    for subscription in subscriptions.filter(
+            status='active', end_date__lte=timezone.now()).select_related('employer__user', 'plan'):
+        # Only one of two runs at the same time gets the row.
+        if EmployerSubscription.objects.filter(pk=subscription.pk, status='active').update(status='inactive'):
+            ended += 1
+            notify_user(subscription.employer.user, f'Your {subscription.plan.get_name_display()} plan has ended. '
+                                                    'Choose a plan to post more jobs.')
+    return ended
 
 
 def confirm(payment):

@@ -35,6 +35,10 @@ app.conf.beat_schedule = {
         'task': 'payment.tasks.expire_subscriptions',
         'schedule': 3600.0,
     },
+    'expire-pro': {
+        'task': 'careers.tasks.expire_pro',
+        'schedule': 3600.0,
+    },
     'close-expired-jobs': {
         'task': 'Empjob.tasks.deactivate_expired_jobs',
         'schedule': 3600.0,

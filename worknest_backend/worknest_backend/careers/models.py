@@ -1,13 +1,19 @@
 """Extras for candidates: resume checks, and the Pro plan that allows more of them."""
+from datetime import timedelta
+
 from django.db import models
+from django.utils import timezone
 
 from Empjob.models import Jobs
 from user_account.models import Candidate
 
 
 class CandidateSubscription(models.Model):
-    """A copy of what Stripe says. Stripe is always the one that decides."""
+    """A copy of what Stripe says, or a month of Pro given by an admin (then Stripe knows nothing about it)."""
     ACTIVE = ('active', 'trialing')
+    GIVEN, EXPIRED = 'given', 'expired'
+    NOT_AT_STRIPE = 'given_'  # stands in for the Stripe customer of someone who never paid
+    RENEWAL_TIME = timedelta(days=2)  # how late the news of a renewal may arrive
 
     candidate = models.OneToOneField(Candidate, on_delete=models.CASCADE, related_name='subscription')
     stripe_customer_id = models.CharField(max_length=100, unique=True)
@@ -23,7 +29,22 @@ class CandidateSubscription(models.Model):
 
     @property
     def is_pro(self):
-        return self.status in self.ACTIVE and not self.on_hold
+        """The end date decides too, so Pro ends on time even when nobody tells us."""
+        if self.on_hold:
+            return False
+        if self.status == self.GIVEN:
+            return self.current_period_end > timezone.now()
+        return self.status in self.ACTIVE and (
+            not self.current_period_end or self.current_period_end + self.RENEWAL_TIME > timezone.now())
+
+    @property
+    def is_overdue(self):
+        """The paid month is over and Stripe has not told us what happened next."""
+        return self.status in self.ACTIVE and bool(self.current_period_end) and self.current_period_end <= timezone.now()
+
+    @property
+    def is_at_stripe(self):
+        return not self.stripe_customer_id.startswith(self.NOT_AT_STRIPE)
 
 
 class SkillCheck(models.Model):

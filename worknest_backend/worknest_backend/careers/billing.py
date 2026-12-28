@@ -1,18 +1,23 @@
 """The candidate Pro plan, sold as a Stripe subscription, and the messages Stripe sends about any payment."""
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import stripe
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 
+from chat.utils import notify_user
 from payment import services as employer_plans
 from payment.branding import look, note, opened, place
+from payment.services import StillRunning
+from user_account.models import Candidate
 from .models import CandidateSubscription
 
 logger = logging.getLogger(__name__)
 
 CHECKOUT_LABEL = 'worknest-pro-qkzvhwtm'  # finds these payments in the Stripe Dashboard
+GIVEN_FOR = timedelta(days=30)  # one month, the same as an employer plan
 SUBSCRIPTION_EVENTS = {
     'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed',
     'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
@@ -42,19 +47,27 @@ def price():
 
 def customer_of(candidate):
     subscription = CandidateSubscription.objects.filter(candidate=candidate).first()
-    if subscription:
+    if subscription and subscription.is_at_stripe:
         return subscription
     customer = client().v1.customers.create(
         params={'email': candidate.user.email, 'name': candidate.user.full_name})
+    if subscription:  # had Pro from an admin before, and pays for the first time
+        subscription.stripe_customer_id = customer.id
+        subscription.save(update_fields=['stripe_customer_id', 'updated_at'])
+        return subscription
     return CandidateSubscription.objects.get_or_create(
         candidate=candidate, defaults={'stripe_customer_id': customer.id})[0]
 
 
 def refresh(subscription):
     """Copies the current state from Stripe, so late or repeated events do no harm."""
+    if not subscription.is_at_stripe:
+        return subscription
     found = client().v1.subscriptions.list(
         params={'customer': subscription.stripe_customer_id, 'status': 'all', 'limit': 20}).to_dict()['data']
     running = [item for item in found if item['status'] in CandidateSubscription.ACTIVE]
+    if not running and subscription.status in (subscription.GIVEN, subscription.EXPIRED):
+        return subscription  # an old, ended plan at Stripe says nothing about the month that was given
     latest = max(running or found, key=lambda item: item['created'], default=None)
     if latest:
         ends = [item.get('current_period_end') for item in latest['items']['data'] if item.get('current_period_end')]
@@ -66,6 +79,52 @@ def refresh(subscription):
         subscription.save(update_fields=['stripe_subscription_id', 'status', 'cancel_at_period_end',
                                          'current_period_end', 'updated_at'])
     return subscription
+
+
+def give_pro(candidate):
+    """A month of Pro without a payment, from an admin. It ends by itself."""
+    known = CandidateSubscription.objects.filter(candidate=candidate).first()
+    if known and is_available():
+        refresh(known)
+    with transaction.atomic():
+        Candidate.objects.select_for_update().get(pk=candidate.pk)  # two admins at the same time
+        subscription = CandidateSubscription.objects.filter(candidate=candidate).first() or CandidateSubscription(
+            candidate=candidate, stripe_customer_id=f'{CandidateSubscription.NOT_AT_STRIPE}{candidate.pk}')
+        if subscription.is_pro or subscription.on_hold or subscription.status in ('past_due', 'unpaid', 'paused'):
+            raise StillRunning
+        subscription.status = subscription.GIVEN
+        subscription.current_period_end = datetime.now(timezone.utc) + GIVEN_FOR
+        subscription.cancel_at_period_end = False
+        subscription.save()
+        notify_user(candidate.user, f'You have WorkNest Pro until {employer_plans.day(subscription.current_period_end)}.')
+    return subscription
+
+
+def expire(subscriptions=None):
+    """Ends the months that are over and tells the candidate. Returns how many ended."""
+    if subscriptions is None:
+        subscriptions = CandidateSubscription.objects.all()
+    ended = 0
+    for subscription in subscriptions.filter(
+            status__in=(*CandidateSubscription.ACTIVE, CandidateSubscription.GIVEN),
+            current_period_end__lte=datetime.now(timezone.utc)).select_related('candidate__user'):
+        if subscription.status == subscription.GIVEN:
+            # Only one of two runs at the same time gets the row.
+            done = CandidateSubscription.objects.filter(
+                pk=subscription.pk, status=subscription.GIVEN, current_period_end=subscription.current_period_end,
+            ).update(status=subscription.EXPIRED)
+        elif is_available():
+            try:
+                done = refresh(subscription).status == 'canceled'
+            except stripe.StripeError:
+                logger.exception('Stripe could not be asked about plan %s', subscription.pk)
+                continue
+        else:
+            continue
+        if done:
+            ended += 1
+            notify_user(subscription.candidate.user, 'Your WorkNest Pro plan has ended. You can get it again under My Plan.')
+    return ended
 
 
 def start_checkout(subscription):
@@ -91,14 +150,16 @@ def details(subscription):
     stripe_api = client().v1
     plan = stripe_api.subscriptions.retrieve(
         subscription.stripe_subscription_id, params={'expand': ['default_payment_method']}).to_dict()
-    card = (plan.get('default_payment_method') or {}).get('card')
-    if not card:
+    method = plan.get('default_payment_method')
+    if not method:
         customer = stripe_api.customers.retrieve(
             subscription.stripe_customer_id, params={'expand': ['invoice_settings.default_payment_method']}).to_dict()
-        card = ((customer.get('invoice_settings') or {}).get('default_payment_method') or {}).get('card')
+        method = (customer.get('invoice_settings') or {}).get('default_payment_method')
+    card = (method or {}).get('card')
     bills = stripe_api.invoices.list(params={'customer': subscription.stripe_customer_id, 'limit': 12}).to_dict()['data']
     return {
         'card': card and {name: card[name] for name in ('brand', 'last4', 'exp_month', 'exp_year')},
+        'method': method and method['type'],  # for example 'link', which does not tell us the card
         'bills': [{
             'id': bill['id'], 'date': datetime.fromtimestamp(bill['created'], timezone.utc), 'status': bill['status'],
             'amount': bill['total'] / 100, 'currency': bill['currency'].upper(), 'receipt': bill.get('hosted_invoice_url'),

@@ -36,7 +36,7 @@ from careers.resume import own_skills
 from Empjob import search
 from Empjob.models import Jobs, Question, Answer, ApplyedJobs, SavedJobs, Approvals
 from payment.models import EmployerSubscription
-from payment.services import running_subscriptions
+from payment.services import expire, running_subscriptions
 from chat.utils import notify_user, push
 from Interview.api.views import queue_mail
 from Interview.tasks import send_acceptance_mail
@@ -189,6 +189,7 @@ class JobUsageView(APIView):
 
             employer_ids = [e.id for e in employers]
 
+            expire(EmployerSubscription.objects.filter(employer__in=employers))  # also without the hourly task
             # Get active subscription
             subscription = running_subscriptions(
                 ('active', 'restricted')).filter(employer__in=employers).first()

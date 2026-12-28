@@ -250,12 +250,16 @@ class StripePlanTests(PortalData, TestCase):
         self.event('invoice.paid', {'customer': 'cus_1'})
         subs, v1 = self.stripe.v1.subscriptions, self.stripe.v1
         card = {'brand': 'visa', 'last4': '1111', 'exp_month': 1, 'exp_year': 2030, 'fingerprint': 'private'}
-        subs.retrieve.return_value = answers({'default_payment_method': {'card': card}, 'cancel_at': None})
+        subs.retrieve.return_value = answers({'default_payment_method': {'type': 'card', 'card': card}, 'cancel_at': None})
         bill = {'id': 'in_1', 'created': 1, 'status': 'paid', 'total': 19900, 'currency': 'inr', 'hosted_invoice_url': 'https://x'}
         v1.invoices.list.return_value = answers({'data': [bill, {**bill, 'status': 'draft'}]})
         found = api.get(f'{PLAN}manage/').data
         self.assertEqual(found['card'], {'brand': 'visa', 'last4': '1111', 'exp_month': 1, 'exp_year': 2030})
         self.assertEqual([(b['amount'], b['currency'], b['status']) for b in found['bills']], [(199.0, 'INR', 'paid')])
+        subs.retrieve.return_value = answers({'default_payment_method': {'type': 'link', 'link': {}}})
+        found = api.get(f'{PLAN}manage/').data
+        self.assertEqual((found['card'], found['method']), (None, 'link'))
+        subs.retrieve.return_value = answers({'cancel_at': None})
 
         self.pays(cancel_at_period_end=True)
         self.assertTrue(api.post(f'{PLAN}manage/', {'action': 'cancel'}).data['cancelled'])
