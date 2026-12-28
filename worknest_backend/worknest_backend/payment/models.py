@@ -19,6 +19,7 @@ class Payment(models.Model):
     employer = models.ForeignKey(Employer, on_delete=models.CASCADE, related_name="payments")
     job = models.ForeignKey(Jobs, on_delete=models.SET_NULL, null=True, blank=True)
     amount = models.FloatField()
+    currency = models.CharField(max_length=3, default='INR')
     method = models.CharField(max_length=50)  
     transaction_id = models.CharField(max_length=255, unique=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
@@ -42,6 +43,7 @@ class SubscriptionPlan(models.Model):
     name = models.CharField(max_length=20, choices=PLAN_TYPES, unique=True)
     description = models.TextField()
     price = models.FloatField(help_text="Monthly price in INR")
+    price_usd = models.FloatField(null=True, blank=True, help_text="Monthly price in US dollars. Empty: only sold in rupees")
     job_limit = models.IntegerField(help_text="Maximum number of jobs allowed per month")
     duration = models.IntegerField(default=30, help_text="Duration in days", editable=False)
     def save(self, *args, **kwargs):

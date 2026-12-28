@@ -50,14 +50,15 @@ With Docker: `docker compose up --build`
 | `CLOUDINARY_*` | Pictures |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | All payments |
 | `STRIPE_PUBLISHABLE_KEY` | Paying in a box on the site. Without it, Stripe's own page opens |
-| `STRIPE_PRO_PRICE_ID` | Candidate Pro plan |
+| `STRIPE_PRO_PRICE_ID` | Candidate Pro plan, in rupees |
+| `PRO_PRICE_USD` | The same plan in dollars. 4.99 if not set |
 | `ANTHROPIC_API_KEY` | Resume advice by Claude. Without it, keywords are compared |
 | `ZEGO_*` | Video interviews |
 
 ### Stripe
 
 1. Employer plans need nothing in Stripe: the admin sets their prices on the site. For the candidate Pro plan, create a
-   product with a monthly price, and put the price ID (`price_...`) in `STRIPE_PRO_PRICE_ID`.
+   product with a price in rupees, and put the price ID (`price_...`) in `STRIPE_PRO_PRICE_ID`.
 2. Use a test key on your computer. On a real server, use a restricted key (`rk_...`).
 3. On a real server a webhook is required: without it, renewals, failed payments, refunds and disputes are missed.
    Its address is `/api/careers/stripe/webhook/`. Choose the events `checkout.session.completed`,

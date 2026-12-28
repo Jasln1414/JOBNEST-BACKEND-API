@@ -20,6 +20,9 @@ GATEWAY_DOWN = {'message': 'The payment service is not available right now. You 
                            'Please try again later.'}
 
 
+PAYMENT_ON_THE_WAY = {'message': 'Your last payment is still on its way. Your plan starts when it arrives. Please do not pay again.'}
+
+
 def employer_of(request):
     return Employer.objects.select_related('user').filter(user=request.user).first()
 
@@ -34,6 +37,7 @@ class SubscriptionPlansList(APIView):
                 'name': plan.get_name_display(),
                 'description': plan.description,
                 'price': plan.price,
+                'price_usd': plan.price_usd,
                 'job_limit': plan.job_limit,
                 'duration': plan.duration,
             } for plan in SubscriptionPlan.objects.order_by('price', 'id')
@@ -49,14 +53,19 @@ def order_response(request, employer, plan):
     if current:
         return Response({'message': f'Your {current.plan.get_name_display()} plan runs until {services.day(current.end_date)}. '
                                     'You can choose the next plan when it has ended.'}, status=status.HTTP_409_CONFLICT)
+    currency = str(request.data.get('currency', 'INR'))
+    if not services.price_in(plan, currency):
+        return Response({'message': 'This plan is not sold in this currency.'}, status=status.HTTP_400_BAD_REQUEST)
     if not settings.STRIPE_SECRET_KEY:
         return Response({'message': 'Card payments are not set up on this site yet.'},
                         status=status.HTTP_503_SERVICE_UNAVAILABLE)
     try:
-        return Response(services.start_order(request.user, employer, plan), status=status.HTTP_201_CREATED)
+        return Response(services.start_order(request.user, employer, plan, currency), status=status.HTTP_201_CREATED)
     except services.AlreadyPaid:
         return Response({'message': 'Your earlier payment has just been confirmed and your plan is active. '
                                     'Reload the page to see it.'}, status=status.HTTP_409_CONFLICT)
+    except services.PaymentOnTheWay:
+        return Response(PAYMENT_ON_THE_WAY, status=status.HTTP_409_CONFLICT)
     except stripe.StripeError:
         logger.exception('Could not open a payment page for employer %s', employer.id)
         return Response(GATEWAY_DOWN, status=status.HTTP_502_BAD_GATEWAY)

@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 class SubscriptionPlanSerializer(serializers.ModelSerializer):
     class Meta:
         model = SubscriptionPlan
-        fields = ['id', 'name', 'description', 'price', 'duration', 'job_limit']
+        fields = ['id', 'name', 'description', 'price', 'price_usd', 'duration', 'job_limit']
         read_only_fields = ['id']
         extra_kwargs = {
             'name': {'error_messages': {'invalid': 'Invalid plan name'}},
@@ -28,6 +28,11 @@ class SubscriptionPlanSerializer(serializers.ModelSerializer):
         if value <= 0:
             raise serializers.ValidationError("Price must be greater than 0")
         return round(value, 2)
+
+    def validate_price_usd(self, value):
+        if value is not None and value < 0.5:
+            raise serializers.ValidationError("The dollar price must be at least $0.50")
+        return value if value is None else round(value, 2)
 
     def validate_duration(self, value):
         if value <= 0:

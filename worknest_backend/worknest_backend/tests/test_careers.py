@@ -8,6 +8,7 @@ import anthropic
 import stripe
 from django.core.files.base import ContentFile
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -171,8 +172,11 @@ class StripePlanTests(PortalData, TestCase):
         self.stripe.v1.subscriptions.list.side_effect = lambda params: answers({'data': self.subscriptions})
         self.stripe.v1.customers.create.return_value.id = 'cus_1'
         self.stripe.v1.prices.retrieve.return_value = answers(
-            {'unit_amount': 19900, 'currency': 'inr', 'recurring': {'interval': 'month'}})
-        self.stripe.v1.checkout.sessions.list.return_value = answers({'data': [{'id': 'cs_old'}]})
+            {'unit_amount': 19900, 'currency': 'inr', 'product': 'prod_1'})
+        self.payments = []
+        self.stripe.v1.checkout.sessions.list.side_effect = lambda params: answers(
+            {'data': [{'id': 'cs_old'}] if params['status'] == 'open' else self.payments})
+        self.stripe.v1.invoices.list.return_value = answers({'data': []})
         self.stripe.v1.checkout.sessions.create.return_value.url = 'https://checkout.stripe.com/x'
         self.stripe.v1.charges.retrieve.return_value = answers({'customer': 'cus_1'})
         self.stripe.construct_event = stripe.StripeClient('rk_test_x').construct_event
@@ -180,12 +184,17 @@ class StripePlanTests(PortalData, TestCase):
             item.enable() if hasattr(item, 'enable') else item.start()
             self.addCleanup(item.disable if hasattr(item, 'disable') else item.stop)
 
-    def pays(self, status='active', **more):
+    def pays_once(self, days_ago=0, refunded=False, key='cs_1'):
+        charge = {'created': int(time.time() - days_ago * 86400), 'refunded': refunded, 'amount': 499, 'currency': 'usd',
+                  'receipt_url': 'https://pay.stripe.com/receipts/x'}
+        self.payments.insert(0, {'id': key, 'mode': 'payment', 'payment_status': 'paid', 'payment_intent': {'latest_charge': charge}})
+
+    def pays(self, status='active', **more):  # the older plans, charged every month
         self.subscriptions[:] = [{'id': 'sub_1', 'status': status, 'created': 1, 'cancel_at_period_end': False,
                                   'items': {'data': [{'current_period_end': 1900000000}]}, **more}]
 
-    def checkout(self, user=None):
-        return self.api(user or self.cand_user).post(f'{PLAN}checkout/')
+    def checkout(self, user=None, **data):
+        return self.api(user or self.cand_user).post(f'{PLAN}checkout/', data, format='json')
 
     def event(self, kind, item, secret='whsec_test'):
         body = json.dumps({'id': 'evt_1', 'object': 'event', 'type': kind, 'data': {'object': item}})
@@ -197,19 +206,60 @@ class StripePlanTests(PortalData, TestCase):
     def is_pro(self):
         return self.api(self.cand_user).get(PLAN).data['is_pro']
 
-    def test_pays_and_gets_pro_only_after_stripe_confirms(self):
-        self.assertEqual(self.api(self.cand_user).get(PLAN).data['price'], {'amount': 199.0, 'currency': 'INR', 'interval': 'month'})
+    def test_pays_once_and_gets_pro_only_after_stripe_confirms(self):
+        self.assertEqual(self.api(self.cand_user).get(PLAN).data['prices'], {'INR': 199.0, 'USD': 4.99})
         self.assertEqual(self.checkout().data['url'], 'https://checkout.stripe.com/x')
-        sent = self.stripe.v1.checkout.sessions.create.call_args.kwargs['params']
-        self.assertEqual((sent['mode'], sent['customer'], sent['line_items']), ('subscription', 'cus_1', [{'price': 'price_1', 'quantity': 1}]))
-        self.assertNotIn('payment_method_types', sent)
-        self.assertEqual(sent['branding_settings']['display_name'], 'WorkNest')
+        sent = lambda: self.stripe.v1.checkout.sessions.create.call_args.kwargs['params']
+        item = lambda currency, amount: [{'quantity': 1, 'price_data': {'currency': currency, 'product': 'prod_1', 'unit_amount': amount}}]
+        self.assertEqual((sent()['mode'], sent()['customer'], sent()['line_items']), ('payment', 'cus_1', item('inr', 19900)))
+        self.assertNotIn('payment_method_types', sent())
+        self.assertEqual(sent()['branding_settings']['display_name'], 'WorkNest')
         self.stripe.v1.checkout.sessions.expire.assert_called_once_with('cs_old')
+        self.assertEqual(self.checkout(currency='USD').status_code, 200)
+        self.assertEqual(sent()['line_items'], item('usd', 499))
+        self.assertEqual(self.checkout(currency='EUR').status_code, 400)
         self.assertFalse(self.is_pro())
-        self.pays()
-        self.assertEqual(self.event('checkout.session.completed', {'customer': 'cus_1'}), 200)
-        self.assertTrue(self.is_pro())
+        self.pays_once()
+        paid = {'id': 'cs_1', 'mode': 'payment', 'customer': 'cus_1'}
+        self.assertEqual(self.event('checkout.session.completed', paid), 200)
+        plan = self.api(self.cand_user).get(PLAN).data
+        self.assertEqual((plan['is_pro'], plan['given'], plan['can_manage'], plan['status']), (True, False, True, 'paid'))
+        self.assertAlmostEqual(plan['ends'].timestamp(), time.time() + 30 * 86400, delta=60)
+        self.event('checkout.session.completed', paid)  # sent twice: still one month
+        self.assertEqual(self.api(self.cand_user).get(PLAN).data['ends'], plan['ends'])
         self.assertEqual(self.checkout().status_code, 409)
+
+    def test_a_paid_month_ends_and_the_next_can_be_bought(self):
+        self.checkout()
+        self.pays_once(days_ago=29)
+        self.assertTrue(self.api(self.cand_user).get(f'{PLAN}?refresh=1').data['is_pro'])
+        CandidateSubscription.objects.update(current_period_end=timezone.now())
+        self.payments[0]['payment_intent']['latest_charge']['created'] -= 2 * 86400
+        for address in (PLAN, f'{PLAN}?refresh=1'):
+            plan = self.api(self.cand_user).get(address).data
+            self.assertEqual((plan['is_pro'], plan['can_manage'], plan['status']), (False, False, 'expired'))
+        self.assertEqual(self.api(self.cand_user).get(f'{PLAN}manage/').status_code, 404)
+        self.assertEqual(self.checkout().status_code, 200)
+        self.pays_once(key='cs_2')
+        self.assertTrue(self.api(self.cand_user).get(f'{PLAN}?refresh=1').data['is_pro'])
+
+    def test_a_slow_bank_payment_is_not_paid_twice(self):
+        self.checkout()
+        self.payments.append({'id': 'cs_1', 'mode': 'payment', 'payment_status': 'unpaid', 'payment_intent': {'status': 'processing'}})
+        self.assertEqual(self.checkout().status_code, 409)
+        self.assertFalse(self.is_pro())
+        self.payments[0]['payment_intent']['status'] = 'requires_payment_method'
+        self.assertEqual(self.checkout().status_code, 200)
+
+    def test_a_refunded_month_does_not_count(self):
+        self.checkout()
+        self.pays_once()
+        self.api(self.cand_user).get(f'{PLAN}?refresh=1')
+        self.payments[0]['payment_intent']['latest_charge']['refunded'] = True
+        self.event('charge.refunded', {'customer': 'cus_1', 'refunded': True})
+        self.assertFalse(self.is_pro())
+        CandidateSubscription.objects.update(on_hold=False)  # the admin takes the hold away
+        self.assertFalse(self.api(self.cand_user).get(f'{PLAN}?refresh=1').data['is_pro'])
 
     def test_false_messages_are_refused(self):
         self.checkout()
@@ -242,60 +292,19 @@ class StripePlanTests(PortalData, TestCase):
         self.event('charge.dispute.closed', {'charge': 'ch_1', 'status': 'won'})
         self.assertTrue(self.is_pro())
 
-    def test_manages_the_plan_on_the_site(self):
-        api, answers = self.api(self.cand_user), lambda data: SimpleNamespace(to_dict=lambda: data)
-        self.assertEqual([api.get(f'{PLAN}manage/').status_code, api.post(f'{PLAN}card/').status_code], [404, 404])
+    def test_shows_what_was_paid(self):
+        api = self.api(self.cand_user)
+        self.assertEqual(api.get(f'{PLAN}manage/').status_code, 404)
         self.checkout()
-        self.pays()
-        self.event('invoice.paid', {'customer': 'cus_1'})
-        subs, v1 = self.stripe.v1.subscriptions, self.stripe.v1
-        card = {'brand': 'visa', 'last4': '1111', 'exp_month': 1, 'exp_year': 2030, 'fingerprint': 'private'}
-        subs.retrieve.return_value = answers({'default_payment_method': {'type': 'card', 'card': card}, 'cancel_at': None})
+        self.pays_once()
+        api.get(f'{PLAN}?refresh=1')
         bill = {'id': 'in_1', 'created': 1, 'status': 'paid', 'total': 19900, 'currency': 'inr', 'hosted_invoice_url': 'https://x'}
-        v1.invoices.list.return_value = answers({'data': [bill, {**bill, 'status': 'draft'}]})
-        found = api.get(f'{PLAN}manage/').data
-        self.assertEqual(found['card'], {'brand': 'visa', 'last4': '1111', 'exp_month': 1, 'exp_year': 2030})
-        self.assertEqual([(b['amount'], b['currency'], b['status']) for b in found['bills']], [(199.0, 'INR', 'paid')])
-        subs.retrieve.return_value = answers({'default_payment_method': {'type': 'link', 'link': {}}})
-        found = api.get(f'{PLAN}manage/').data
-        self.assertEqual((found['card'], found['method']), (None, 'link'))
-        subs.retrieve.return_value = answers({'cancel_at': None})
-
-        self.pays(cancel_at_period_end=True)
-        self.assertTrue(api.post(f'{PLAN}manage/', {'action': 'cancel'}).data['cancelled'])
-        subs.update.assert_called_with('sub_1', params={'cancel_at_period_end': True})
-        self.assertTrue(self.is_pro())  # until the end of the paid time
-        self.pays()
-        self.assertFalse(api.post(f'{PLAN}manage/', {'action': 'keep'}).data['cancelled'])
-        subs.retrieve.return_value = answers({'cancel_at': 1900000000})
-        api.post(f'{PLAN}manage/', {'action': 'keep'})
-        subs.update.assert_called_with('sub_1', params={'cancel_at': ''})
-        self.assertEqual(api.post(f'{PLAN}manage/', {'action': 'delete'}).status_code, 400)
-        self.assertEqual(self.api(self.other_cand_user).post(f'{PLAN}manage/', {'action': 'cancel'}).status_code, 404)
+        self.stripe.v1.invoices.list.return_value = SimpleNamespace(to_dict=lambda: {'data': [bill, {**bill, 'status': 'draft'}]})
+        found = api.get(f'{PLAN}manage/').data['bills']
+        self.assertEqual([(b['amount'], b['currency'], b['status']) for b in found], [(4.99, 'USD', 'paid'), (199.0, 'INR', 'paid')])
+        self.assertEqual(self.api(self.other_cand_user).get(f'{PLAN}manage/').status_code, 404)
         self.assertEqual(self.api(self.emp_user).get(f'{PLAN}manage/').status_code, 403)
         self.assertEqual(self.client.get(f'{PLAN}manage/').status_code, 401)
-
-    def test_changes_the_card_only_with_the_candidates_own_form(self):
-        api, answers = self.api(self.cand_user), lambda data: SimpleNamespace(to_dict=lambda: data)
-        self.checkout()
-        self.pays('past_due')
-        self.event('invoice.payment_failed', {'customer': 'cus_1'})
-        self.assertEqual(api.post(f'{PLAN}card/').data, {'url': 'https://checkout.stripe.com/x'})
-        v1 = self.stripe.v1
-        self.assertEqual(v1.checkout.sessions.create.call_args.kwargs['params']['mode'], 'setup')
-        done = {'mode': 'setup', 'customer': 'cus_1', 'setup_intent': {'payment_method': 'pm_2'}}
-        for wrong in ({'customer': 'cus_other'}, {'mode': 'payment'}, {'setup_intent': None}):
-            v1.checkout.sessions.retrieve.return_value = answers({**done, **wrong})
-            self.assertEqual(api.post(f'{PLAN}card/', {'session_id': 'cs_1'}).status_code, 400, wrong)
-        v1.subscriptions.update.assert_not_called()
-        v1.checkout.sessions.retrieve.return_value = answers(done)
-        v1.invoices.list.return_value = answers({'data': [{'id': 'in_1'}]})
-        self.assertEqual(api.post(f'{PLAN}card/', {'session_id': 'cs_1'}).status_code, 200)
-        v1.subscriptions.update.assert_called_once_with('sub_1', params={'default_payment_method': 'pm_2'})
-        v1.invoices.pay.assert_called_once_with('in_1')
-        self.pays()
-        self.assertEqual(self.event('checkout.session.completed', {'id': 'cs_1', 'mode': 'setup', 'customer': 'cus_1'}), 200)
-        self.assertTrue(self.is_pro())
 
     def test_only_candidates_and_only_when_set_up(self):
         self.assertEqual(self.checkout(self.emp_user).status_code, 403)
@@ -303,6 +312,6 @@ class StripePlanTests(PortalData, TestCase):
         self.assertEqual(self.checkout().status_code, 502)
         with override_settings(STRIPE_SECRET_KEY=''):
             self.assertEqual(self.checkout().status_code, 503)
-            self.assertIsNone(self.api(self.cand_user).get(PLAN).data['price'])
+            self.assertIsNone(self.api(self.cand_user).get(PLAN).data['prices'])
         with override_settings(STRIPE_WEBHOOK_SECRET=''):
             self.assertEqual(self.event('invoice.paid', {}), 503)

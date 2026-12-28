@@ -1,4 +1,4 @@
-"""The candidate Pro plan, sold as a Stripe subscription, and the messages Stripe sends about any payment."""
+"""The candidate Pro plan, a single payment for one month, and the messages Stripe sends about any payment."""
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -17,7 +17,7 @@ from .models import CandidateSubscription
 logger = logging.getLogger(__name__)
 
 CHECKOUT_LABEL = 'worknest-pro-qkzvhwtm'  # finds these payments in the Stripe Dashboard
-GIVEN_FOR = timedelta(days=30)  # one month, the same as an employer plan
+MONTH = timedelta(days=30)  # the same as an employer plan
 SUBSCRIPTION_EVENTS = {
     'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed',
     'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted',
@@ -33,14 +33,14 @@ def client():
     return stripe.StripeClient(settings.STRIPE_SECRET_KEY)
 
 
-def price():
-    """The price as set in Stripe, remembered for an hour."""
-    key = f'stripe:price:{settings.STRIPE_PRO_PRICE_ID}'
+def prices():
+    """What a month costs: rupees as set in Stripe (remembered for an hour), dollars from the settings."""
+    key = f'stripe:pro:{settings.STRIPE_PRO_PRICE_ID}'
     known = cache.get(key)
     if not known:
         found = client().v1.prices.retrieve(settings.STRIPE_PRO_PRICE_ID).to_dict()
-        known = {'amount': (found.get('unit_amount') or 0) / 100, 'currency': found['currency'].upper(),
-                 'interval': (found.get('recurring') or {}).get('interval', 'month')}
+        known = {'product': found['product'], 'amounts': {
+            found['currency'].upper(): (found.get('unit_amount') or 0) / 100, 'USD': settings.PRO_PRICE_USD}}
         cache.set(key, known, 60 * 60)
     return known
 
@@ -59,6 +59,26 @@ def customer_of(candidate):
         candidate=candidate, defaults={'stripe_customer_id': customer.id})[0]
 
 
+def finished_sessions(customer_id):
+    return client().v1.checkout.sessions.list(params={
+        'customer': customer_id, 'status': 'complete', 'limit': 20,
+        'expand': ['data.payment_intent.latest_charge']}).to_dict()['data']
+
+
+def paid_months(customer_id):
+    """Every month that was paid and not refunded, the last one first. Stripe remembers them, so nothing counts twice."""
+    months = []
+    for session in finished_sessions(customer_id):
+        charge = (session.get('payment_intent') or {}).get('latest_charge')
+        if session.get('mode') == 'payment' and session.get('payment_status') == 'paid' and charge:
+            paid = datetime.fromtimestamp(charge['created'], timezone.utc)
+            months.append({
+                'id': session['id'], 'date': paid, 'ends': paid + MONTH, 'refunded': charge['refunded'],
+                'status': 'refunded' if charge['refunded'] else 'paid', 'amount': charge['amount'] / 100,
+                'currency': charge['currency'].upper(), 'receipt': charge.get('receipt_url')})
+    return sorted(months, key=lambda month: month['date'], reverse=True)
+
+
 def refresh(subscription):
     """Copies the current state from Stripe, so late or repeated events do no harm."""
     if not subscription.is_at_stripe:
@@ -66,8 +86,22 @@ def refresh(subscription):
     found = client().v1.subscriptions.list(
         params={'customer': subscription.stripe_customer_id, 'status': 'all', 'limit': 20}).to_dict()['data']
     running = [item for item in found if item['status'] in CandidateSubscription.ACTIVE]
-    if not running and subscription.status in (subscription.GIVEN, subscription.EXPIRED):
-        return subscription  # an old, ended plan at Stripe says nothing about the month that was given
+    if not running:
+        now = datetime.now(timezone.utc)
+        month = next((item for item in paid_months(subscription.stripe_customer_id) if not item['refunded']), None)
+        if month and month['ends'] > now:
+            status, ends = subscription.PAID, month['ends']
+        elif subscription.status == subscription.PAID:  # over, or the money went back
+            status, ends = subscription.EXPIRED, min(subscription.current_period_end, now)
+        elif subscription.status in (subscription.GIVEN, subscription.EXPIRED):
+            return subscription  # an old, ended plan at Stripe says nothing about the month that was given
+        else:
+            status = None
+        if status:
+            subscription.status, subscription.current_period_end = status, ends
+            subscription.cancel_at_period_end = False
+            subscription.save(update_fields=['status', 'current_period_end', 'cancel_at_period_end', 'updated_at'])
+            return subscription
     latest = max(running or found, key=lambda item: item['created'], default=None)
     if latest:
         ends = [item.get('current_period_end') for item in latest['items']['data'] if item.get('current_period_end')]
@@ -84,7 +118,8 @@ def refresh(subscription):
 def give_pro(candidate):
     """A month of Pro without a payment, from an admin. It ends by itself."""
     known = CandidateSubscription.objects.filter(candidate=candidate).first()
-    if known and is_available():
+    if known and known.is_at_stripe and is_available():
+        close_payment_pages(known)  # or the candidate could pay for the month that is given now
         refresh(known)
     with transaction.atomic():
         Candidate.objects.select_for_update().get(pk=candidate.pk)  # two admins at the same time
@@ -93,7 +128,7 @@ def give_pro(candidate):
         if subscription.is_pro or subscription.on_hold or subscription.status in ('past_due', 'unpaid', 'paused'):
             raise StillRunning
         subscription.status = subscription.GIVEN
-        subscription.current_period_end = datetime.now(timezone.utc) + GIVEN_FOR
+        subscription.current_period_end = datetime.now(timezone.utc) + MONTH
         subscription.cancel_at_period_end = False
         subscription.save()
         notify_user(candidate.user, f'You have WorkNest Pro until {employer_plans.day(subscription.current_period_end)}.')
@@ -106,12 +141,12 @@ def expire(subscriptions=None):
         subscriptions = CandidateSubscription.objects.all()
     ended = 0
     for subscription in subscriptions.filter(
-            status__in=(*CandidateSubscription.ACTIVE, CandidateSubscription.GIVEN),
+            status__in=(*CandidateSubscription.ACTIVE, *CandidateSubscription.ONE_MONTH),
             current_period_end__lte=datetime.now(timezone.utc)).select_related('candidate__user'):
-        if subscription.status == subscription.GIVEN:
+        if subscription.status in subscription.ONE_MONTH:
             # Only one of two runs at the same time gets the row.
             done = CandidateSubscription.objects.filter(
-                pk=subscription.pk, status=subscription.GIVEN, current_period_end=subscription.current_period_end,
+                pk=subscription.pk, status=subscription.status, current_period_end=subscription.current_period_end,
             ).update(status=subscription.EXPIRED)
         elif is_available():
             try:
@@ -127,102 +162,50 @@ def expire(subscriptions=None):
     return ended
 
 
-def start_checkout(subscription):
+def close_payment_pages(subscription):
     sessions = client().v1.checkout.sessions
-    # Only one payment page may be open, or the candidate could pay twice.
     for old in sessions.list(params={'customer': subscription.stripe_customer_id, 'status': 'open'}).to_dict()['data']:
         sessions.expire(old['id'])
+
+
+def start_checkout(subscription, currency):
+    """A single payment for one month. Nothing is charged after it."""
+    close_payment_pages(subscription)  # only one may be open, or the candidate could pay twice
+    if any(employer_plans.on_the_way(session) for session in finished_sessions(subscription.stripe_customer_id)):
+        raise employer_plans.PaymentOnTheWay
+    known = prices()
     page = f'{settings.FRONTEND_URL}/candidate/plans'
-    return opened(sessions.create(params={
-        'mode': 'subscription',
+    return opened(client().v1.checkout.sessions.create(params={
+        'mode': 'payment',
         'customer': subscription.stripe_customer_id,
-        'line_items': [{'price': settings.STRIPE_PRO_PRICE_ID, 'quantity': 1}],
+        'line_items': [{'quantity': 1, 'price_data': {
+            'currency': currency.lower(), 'product': known['product'],
+            'unit_amount': employer_plans.to_paise(known['amounts'][currency])}}],
         **place(f'{page}?payment=done', f'{page}?payment=cancelled'),
         'integration_identifier': CHECKOUT_LABEL,
         'branding_settings': look(),
-        'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
-        'custom_text': note('Pro starts as soon as the payment is confirmed. You can cancel at any time under My Plan.'),
+        'adaptive_pricing': {'enabled': False},  # the same price as on the website
+        'custom_text': note('Pro starts as soon as the payment is confirmed and ends by itself after 30 days. '
+                            'Nothing more is charged.'),
     }))
 
 
 def details(subscription):
-    """The card that is charged and the latest bills."""
-    stripe_api = client().v1
-    plan = stripe_api.subscriptions.retrieve(
-        subscription.stripe_subscription_id, params={'expand': ['default_payment_method']}).to_dict()
-    method = plan.get('default_payment_method')
-    if not method:
-        customer = stripe_api.customers.retrieve(
-            subscription.stripe_customer_id, params={'expand': ['invoice_settings.default_payment_method']}).to_dict()
-        method = (customer.get('invoice_settings') or {}).get('default_payment_method')
-    card = (method or {}).get('card')
-    bills = stripe_api.invoices.list(params={'customer': subscription.stripe_customer_id, 'limit': 12}).to_dict()['data']
-    return {
-        'card': card and {name: card[name] for name in ('brand', 'last4', 'exp_month', 'exp_year')},
-        'method': method and method['type'],  # for example 'link', which does not tell us the card
-        'bills': [{
-            'id': bill['id'], 'date': datetime.fromtimestamp(bill['created'], timezone.utc), 'status': bill['status'],
-            'amount': bill['total'] / 100, 'currency': bill['currency'].upper(), 'receipt': bill.get('hosted_invoice_url'),
-        } for bill in bills if bill['status'] != 'draft'],
-    }
-
-
-def set_cancelled(subscription, cancelled):
-    """Stop at the end of the paid time, or take that back."""
-    subscriptions = client().v1.subscriptions
-    params = {'cancel_at_period_end': cancelled}
-    # Stripe's own page can set an end date instead.
-    if not cancelled and subscriptions.retrieve(subscription.stripe_subscription_id).to_dict().get('cancel_at'):
-        params = {'cancel_at': ''}
-    subscriptions.update(subscription.stripe_subscription_id, params=params)
-    return refresh(subscription)
-
-
-def start_card_change(subscription):
-    page = f'{settings.FRONTEND_URL}/candidate/plans'
-    return opened(client().v1.checkout.sessions.create(params={
-        'mode': 'setup',
-        'currency': price()['currency'].lower(),
-        'customer': subscription.stripe_customer_id,
-        **place(f'{page}?card={{CHECKOUT_SESSION_ID}}', page),
-        'integration_identifier': CHECKOUT_LABEL,
-        'branding_settings': look(),
-        'custom_text': note('This card is used for Pro from now on. A payment that failed before is tried again with it.'),
-    }))
-
-
-def finish_card_change(subscription, session_id):
-    """Use the new card. Returns False when Stripe has not saved one for this candidate."""
-    stripe_api = client().v1
-    session = stripe_api.checkout.sessions.retrieve(session_id, params={'expand': ['setup_intent']}).to_dict()
-    card = (session.get('setup_intent') or {}).get('payment_method')
-    if session['mode'] != 'setup' or session.get('customer') != subscription.stripe_customer_id or not card:
-        return False
-    stripe_api.customers.update(subscription.stripe_customer_id, params={'invoice_settings': {'default_payment_method': card}})
-    refresh(subscription)
-    if subscription.status not in ('', 'canceled', 'incomplete_expired'):
-        stripe_api.subscriptions.update(subscription.stripe_subscription_id, params={'default_payment_method': card})
-    if subscription.status in ('past_due', 'unpaid'):
-        unpaid = stripe_api.invoices.list(params={'subscription': subscription.stripe_subscription_id, 'status': 'open'})
-        for bill in unpaid.to_dict()['data']:
-            try:
-                stripe_api.invoices.pay(bill['id'])
-            except stripe.CardError:
-                logger.info('The new card of customer %s was refused', subscription.stripe_customer_id)
-                break
-        refresh(subscription)
-    return True
+    """What was paid, the last one first."""
+    bills = client().v1.invoices.list(  # from the older plans
+        params={'customer': subscription.stripe_customer_id, 'limit': 12}).to_dict()['data']
+    paid = paid_months(subscription.stripe_customer_id) + [{
+        'id': bill['id'], 'date': datetime.fromtimestamp(bill['created'], timezone.utc), 'status': bill['status'],
+        'amount': bill['total'] / 100, 'currency': bill['currency'].upper(), 'receipt': bill.get('hosted_invoice_url'),
+    } for bill in bills if bill['status'] != 'draft']
+    return {'bills': sorted(paid, key=lambda bill: bill['date'], reverse=True)}
 
 
 def handle_event(event):
     kind, item = event['type'], event['data']['object']
     if kind.startswith('checkout.session.') and item.get('mode') == 'payment':
         employer_plans.handle_checkout_event(item['id'])
-    elif kind == 'checkout.session.completed' and item.get('mode') == 'setup':
-        subscription = CandidateSubscription.objects.filter(stripe_customer_id=item.get('customer') or '').first()
-        if subscription:
-            finish_card_change(subscription, item['id'])
-    elif kind in SUBSCRIPTION_EVENTS:
+    if kind in SUBSCRIPTION_EVENTS:
         subscription = CandidateSubscription.objects.filter(stripe_customer_id=item.get('customer') or '').first()
         if subscription:
             refresh(subscription)

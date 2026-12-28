@@ -26,6 +26,14 @@ class AlreadyPaid(Exception):
     """An earlier payment has just been confirmed, so a new one is not started."""
 
 
+class PaymentOnTheWay(Exception):
+    """A bank payment can take days. Until it arrives or fails, nobody should pay again."""
+
+
+def on_the_way(session):
+    return (session.get('payment_intent') or {}).get('status') == 'processing'
+
+
 class StillRunning(Exception):
     """The next plan can only start when the last one has ended."""
 
@@ -40,7 +48,7 @@ def stripe_client():
 
 
 def to_paise(price):
-    """99.99 -> 9999. Stripe only accepts whole paise."""
+    """99.99 -> 9999. Stripe only accepts whole paise or cents."""
     return int((Decimal(str(price)) * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
@@ -55,7 +63,12 @@ def plan_text(plan):
     return f'{jobs} to post, for {plan.duration} days. One payment, it does not renew by itself.'
 
 
-def start_order(user, employer, plan):
+def price_in(plan, currency):
+    """None when the plan is not sold in this currency."""
+    return {'INR': plan.price, 'USD': plan.price_usd}.get(currency)
+
+
+def start_order(user, employer, plan, currency='INR'):
     """Open a Stripe payment. The current plan is not touched until the payment is confirmed."""
     if check_pending(employer, close=True):
         raise AlreadyPaid
@@ -65,20 +78,20 @@ def start_order(user, employer, plan):
         'customer_email': user.email,
         'client_reference_id': str(employer.id),
         'line_items': [{'quantity': 1, 'price_data': {
-            'currency': 'inr',
-            'unit_amount': to_paise(plan.price),
+            'currency': currency.lower(),
+            'unit_amount': to_paise(price_in(plan, currency)),
             'product_data': {'name': f'WorkNest {plan.get_name_display()} plan', 'description': plan_text(plan)},
         }}],
         **place(f'{page}?session_id={{CHECKOUT_SESSION_ID}}', f'{page}?payment=cancelled'),
         'integration_identifier': CHECKOUT_LABEL,
         'branding_settings': look(),
-        'adaptive_pricing': {'enabled': False},  # the same price as on the website, not one in dollars
+        'adaptive_pricing': {'enabled': False},  # the same price as on the website
         'custom_text': note('Your plan starts as soon as the payment is confirmed. It ends by itself, nothing more is charged.'),
     })
     now = timezone.now()
     with transaction.atomic():
         payment = Payment.objects.create(
-            user=user, employer=employer, amount=plan.price, method=METHOD,
+            user=user, employer=employer, amount=price_in(plan, currency), currency=currency, method=METHOD,
             transaction_id=session.id, status='pending')
         # What was on sale when the payment started; later plan edits do not change it.
         EmployerSubscription.objects.create(
@@ -160,7 +173,8 @@ def expire(subscriptions=None):
 
 def confirm(payment):
     """Ask Stripe whether this payment is done. Returns Stripe's answer and the plan that was switched on, if any."""
-    session = stripe_client().v1.checkout.sessions.retrieve(payment.transaction_id).to_dict()
+    session = stripe_client().v1.checkout.sessions.retrieve(
+        payment.transaction_id, params={'expand': ['payment_intent']}).to_dict()
     if session['payment_status'] == 'paid':
         return session, activate(payment.id)
     if session['status'] == 'expired':
@@ -180,6 +194,8 @@ def check_pending(employer, close=False):
         session, subscription = confirm(payment)
         if subscription:
             recovered += 1
+        elif close and on_the_way(session):
+            raise PaymentOnTheWay
         elif close and session['status'] == 'open':
             stripe_client().v1.checkout.sessions.expire(payment.transaction_id)
             Payment.objects.filter(id=payment.id, status='pending').update(status='failed')

@@ -14,7 +14,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from Empjob.models import Jobs
-from payment.services import day
+from payment.services import PaymentOnTheWay, day
+from payment.views import PAYMENT_ON_THE_WAY
 from user_account.models import Candidate
 from . import ai, billing
 from .models import CandidateSubscription, SkillCheck
@@ -102,23 +103,24 @@ class PlanView(APIView):
         billing.expire(mine)  # also works when the hourly task is not running
         subscription = mine.first()
         given = bool(subscription and subscription.status == subscription.GIVEN)
-        price = None
+        prices = None
         if billing.is_available():
             try:
-                price = billing.price()
+                prices = billing.prices()['amounts']
                 if subscription and request.query_params.get('refresh'):
                     billing.refresh(subscription)
             except stripe.StripeError:
                 logger.exception('Stripe could not be asked about the plan')
         return Response({
-            **allowance(candidate), 'free_checks': FREE_CHECKS, 'pro_checks': PRO_CHECKS, 'price': price,
+            **allowance(candidate), 'free_checks': FREE_CHECKS, 'pro_checks': PRO_CHECKS, 'prices': prices,
             'status': subscription.status if subscription else '',
             'on_hold': bool(subscription and subscription.on_hold),
             'ends': subscription.current_period_end if subscription else None,
             'cancelled': bool(subscription and subscription.cancel_at_period_end),
             'given': given,
-            'can_manage': bool(subscription and subscription.stripe_subscription_id and billing.is_available()
-                               and subscription.status not in (subscription.GIVEN, subscription.EXPIRED)),
+            'renews': bool(subscription and subscription.status in subscription.ACTIVE
+                           and not subscription.cancel_at_period_end),
+            'can_manage': bool(subscription and subscription.is_pro and not given and billing.is_available()),
         })
 
 
@@ -127,6 +129,9 @@ class CheckoutView(APIView):
 
     def post(self, request):
         candidate = candidate_of(request)
+        currency = request.data.get('currency', 'INR')
+        if currency not in ('INR', 'USD'):
+            return Response({'message': 'Please choose rupees or dollars.'}, status=status.HTTP_400_BAD_REQUEST)
         if not billing.is_available():
             return Response({'message': 'Card payments are not set up on this site yet.'},
                             status=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -139,68 +144,31 @@ class CheckoutView(APIView):
             if subscription.on_hold:
                 return Response({'message': 'Your plan is on hold. Please contact support before paying.'},
                                 status=status.HTTP_403_FORBIDDEN)
-            if subscription.status in (*CandidateSubscription.ACTIVE, 'past_due', 'unpaid', 'paused'):
-                return Response({'message': 'You already have this plan. Use "Manage plan" to change it.'},
+            if subscription.status in (*CandidateSubscription.ACTIVE, CandidateSubscription.PAID, 'past_due', 'unpaid', 'paused'):
+                return Response({'message': 'You already have this plan. You can buy the next month when it has ended.'},
                                 status=status.HTTP_409_CONFLICT)
-            return Response(billing.start_checkout(subscription))
+            return Response(billing.start_checkout(subscription, currency))
+        except PaymentOnTheWay:
+            return Response(PAYMENT_ON_THE_WAY, status=status.HTTP_409_CONFLICT)
         except stripe.StripeError:
             logger.exception('Could not open the payment page for candidate %s', candidate.pk)
             return Response(PAYMENT_DOWN, status=status.HTTP_502_BAD_GATEWAY)
 
 
 class ManagePlanView(APIView):
-    """The candidate's own plan: the card, the bills, stopping it and taking that back."""
+    """What the candidate paid for a plan that is running."""
     permission_classes = [ProfileCompleted]
 
-    def subscription(self, request):
-        found = CandidateSubscription.objects.filter(candidate=candidate_of(request)).exclude(
-            stripe_subscription_id='').exclude(status__in=(CandidateSubscription.GIVEN, CandidateSubscription.EXPIRED)).first()
-        return found if billing.is_available() else None
-
-    def answer(self, request, work):
-        subscription = self.subscription(request)
-        if not subscription:
+    def get(self, request):
+        subscription = CandidateSubscription.objects.filter(candidate=candidate_of(request)).first()
+        if not (subscription and subscription.is_at_stripe and subscription.is_pro and billing.is_available()):
             return Response({'message': 'You do not have a paid plan.'}, status=status.HTTP_404_NOT_FOUND)
         try:
-            return work(subscription)
-        except stripe.InvalidRequestError:
-            logger.exception('Stripe refused a change of plan %s', subscription.pk)
-            return Response({'message': 'This is not possible for your plan now. Please reload the page.'},
-                            status=status.HTTP_400_BAD_REQUEST)
+            return Response(billing.details(subscription))
         except stripe.StripeError:
             logger.exception('Stripe could not be asked about plan %s', subscription.pk)
             return Response({'message': 'The payment service is not available right now. Please try again later.'},
                             status=status.HTTP_502_BAD_GATEWAY)
-
-    def get(self, request):
-        return self.answer(request, lambda subscription: Response(billing.details(subscription)))
-
-    def post(self, request):
-        action = request.data.get('action')
-        if action not in ('cancel', 'keep'):
-            return Response({'message': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)
-
-        def change(subscription):
-            billing.set_cancelled(subscription, action == 'cancel')
-            return Response({'cancelled': subscription.cancel_at_period_end, 'ends': subscription.current_period_end})
-        return self.answer(request, change)
-
-
-class ChangeCardView(ManagePlanView):
-    def get(self, request):
-        return Response(status=status.HTTP_405_METHOD_NOT_ALLOWED)
-
-    def post(self, request):
-        """Without a session a form for the card is opened; with one, the card that was entered is used."""
-        session = str(request.data.get('session_id') or '')
-
-        def change(subscription):
-            if not session:
-                return Response(billing.start_card_change(subscription))
-            if not billing.finish_card_change(subscription, session):
-                return Response({'message': 'The new card was not saved. Please try again.'}, status=status.HTTP_400_BAD_REQUEST)
-            return Response({'status': subscription.status})
-        return self.answer(request, change)
 
 
 class StripeWebhook(APIView):

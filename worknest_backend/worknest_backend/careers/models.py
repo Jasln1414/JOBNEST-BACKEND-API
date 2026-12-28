@@ -9,9 +9,12 @@ from user_account.models import Candidate
 
 
 class CandidateSubscription(models.Model):
-    """A copy of what Stripe says, or a month of Pro given by an admin (then Stripe knows nothing about it)."""
+    """The last month of Pro: paid once at Stripe, or given by an admin (then Stripe knows nothing about it).
+
+    ACTIVE is only for the older plans that Stripe charged every month."""
     ACTIVE = ('active', 'trialing')
-    GIVEN, EXPIRED = 'given', 'expired'
+    PAID, GIVEN, EXPIRED = 'paid', 'given', 'expired'
+    ONE_MONTH = (PAID, GIVEN)  # end by themselves
     NOT_AT_STRIPE = 'given_'  # stands in for the Stripe customer of someone who never paid
     RENEWAL_TIME = timedelta(days=2)  # how late the news of a renewal may arrive
 
@@ -32,15 +35,10 @@ class CandidateSubscription(models.Model):
         """The end date decides too, so Pro ends on time even when nobody tells us."""
         if self.on_hold:
             return False
-        if self.status == self.GIVEN:
+        if self.status in self.ONE_MONTH:
             return self.current_period_end > timezone.now()
         return self.status in self.ACTIVE and (
             not self.current_period_end or self.current_period_end + self.RENEWAL_TIME > timezone.now())
-
-    @property
-    def is_overdue(self):
-        """The paid month is over and Stripe has not told us what happened next."""
-        return self.status in self.ACTIVE and bool(self.current_period_end) and self.current_period_end <= timezone.now()
 
     @property
     def is_at_stripe(self):

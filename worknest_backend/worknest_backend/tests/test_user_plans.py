@@ -25,7 +25,7 @@ class UserPlanTests(PortalData, TestCase):
         self.stripe = mock.Mock()
         self.stripe.v1.subscriptions.list.side_effect = lambda params: answer({'data': self.at_stripe})
         self.stripe.v1.customers.create.return_value.id = 'cus_1'
-        self.stripe.v1.prices.retrieve.return_value = answer({'unit_amount': 19900, 'currency': 'inr'})
+        self.stripe.v1.prices.retrieve.return_value = answer({'unit_amount': 19900, 'currency': 'inr', 'product': 'prod_1'})
         self.stripe.v1.checkout.sessions.list.return_value = answer({'data': []})
         self.stripe.v1.checkout.sessions.create.return_value.url = 'https://checkout.stripe.com/x'
         patcher = mock.patch('careers.billing.client', return_value=self.stripe)
@@ -87,6 +87,7 @@ class UserPlanTests(PortalData, TestCase):
         self.stripe_has('active', timezone.now() + timedelta(days=30))
         plan = self.api(self.cand_user).get(f'{PLAN}?refresh=1').data
         self.assertEqual((plan['is_pro'], plan['given'], plan['can_manage']), (True, False, True))
+        self.assertEqual(self.send('candidate', self.candidate, action='end').status_code, 409)
 
     @override_settings(**STRIPE)
     def test_an_old_stripe_plan_does_not_end_a_given_month(self):

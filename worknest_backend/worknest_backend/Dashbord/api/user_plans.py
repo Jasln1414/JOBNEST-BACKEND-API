@@ -26,11 +26,12 @@ def employer_plan(plan):
 
 
 def candidate_plan(plan):
-    given = plan.status in (plan.GIVEN, plan.EXPIRED)
+    # Once a month is over we no longer know whether it was paid or given.
+    given = None if plan.status == plan.EXPIRED else plan.status == plan.GIVEN
     return {
         'type': 'candidate', 'id': plan.candidate_id, 'name': plan.candidate.user.full_name,
         'plan': 'Pro', 'given': given, 'ends': plan.current_period_end, 'on_hold': plan.on_hold,
-        'running': plan.is_pro, 'renews': plan.is_pro and not given and not plan.cancel_at_period_end,
+        'running': plan.is_pro, 'renews': plan.is_pro and plan.status in plan.ACTIVE and not plan.cancel_at_period_end,
     }
 
 
@@ -41,7 +42,7 @@ class UserPlansView(APIView):
     def get(self, request):
         employers = services.running_subscriptions(('active', 'restricted')).select_related('employer__user', 'plan')
         candidates = CandidateSubscription.objects.filter(
-            status__in=(*CandidateSubscription.ACTIVE, CandidateSubscription.GIVEN)).select_related('candidate__user')
+            status__in=(*CandidateSubscription.ACTIVE, *CandidateSubscription.ONE_MONTH)).select_related('candidate__user')
         rows = [employer_plan(plan) for plan in employers] + [candidate_plan(plan) for plan in candidates if plan.is_pro]
         return Response(sorted(rows, key=lambda row: (row['ends'] is None, row['ends'])))
 
@@ -82,10 +83,10 @@ class UserPlanView(APIView):
             elif action == 'end' and kind == 'employer':
                 services.end_plan(user)
             elif action == 'end':
-                # A paid Pro plan is charged by Stripe every month, so only the candidate (or Stripe) can stop it.
+                # A paid month is what Stripe says it is: a refund there ends it.
                 if not CandidateSubscription.objects.filter(candidate=user, status=CandidateSubscription.GIVEN).update(
                         status=CandidateSubscription.EXPIRED, current_period_end=timezone.now()):
-                    return Response({'error': 'This plan is paid by card. The candidate can cancel it under My Plan.'},
+                    return Response({'error': 'This month was paid. To end it, refund the payment in Stripe.'},
                                     status=status.HTTP_409_CONFLICT)
             else:
                 return Response({'error': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)

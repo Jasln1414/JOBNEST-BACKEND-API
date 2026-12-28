@@ -341,13 +341,14 @@ class SalesReportView(APIView):
                      .select_related('employer__user', 'plan', 'payment').order_by('-start_date', '-id'))
             subscription_plans = SubscriptionPlan.objects.all()
 
-            revenue = Payment.objects.filter(status='success').aggregate(total=Sum('amount'))['total']
-            total_revenue = round(revenue or 0, 2)
+            # Rupees and dollars are never added together.
+            revenue = dict(Payment.objects.filter(status='success').order_by().values_list('currency').annotate(Sum('amount')))
             total_subscribers = sales.order_by().values('employer').distinct().count()
             active_subscribers = running_subscriptions().order_by().values('employer').distinct()
 
             data = {
-                'total_revenue': total_revenue,
+                'total_revenue': round(revenue.get('INR', 0), 2),
+                'total_revenue_usd': round(revenue.get('USD', 0), 2),
                 'total_subscribers': total_subscribers,
                 'total_plans': subscription_plans.count(),
                 'activeSubscribers': active_subscribers.count(),
@@ -379,11 +380,14 @@ class SubscriptionGrowthReportView(APIView):
             for month_num in range(1, 13):
                 month_subs = subscriptions.filter(month=month_num)
                 no_employers = month_subs.values('employer').distinct().count()
-                payments = month_subs.aggregate(total_payments=Sum('payment__amount'))['total_payments'] or 0
+                payments = month_subs.aggregate(
+                    inr=Sum('payment__amount', filter=Q(payment__currency='INR')),
+                    usd=Sum('payment__amount', filter=Q(payment__currency='USD')))
 
                 result[calendar.month_name[month_num].lower()] = {
                     'no_employers': no_employers,
-                    'payments': payments
+                    'payments': payments['inr'] or 0,
+                    'payments_usd': payments['usd'] or 0,
                 }
 
             return Response(result, status=status.HTTP_200_OK)

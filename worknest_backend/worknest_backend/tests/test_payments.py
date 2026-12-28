@@ -28,7 +28,7 @@ class PaymentTests(PortalData, TestCase):
         self.gateway = mock.Mock()
         sessions = self.gateway.v1.checkout.sessions
         sessions.create.side_effect = self.open_page
-        sessions.retrieve.side_effect = lambda key: SimpleNamespace(to_dict=lambda: dict(self.pages[key]))
+        sessions.retrieve.side_effect = lambda key, params: SimpleNamespace(to_dict=lambda: dict(self.pages[key]))
         sessions.expire.side_effect = lambda key: self.pages[key].update(status='expired')
         sessions.list.side_effect = lambda params: SimpleNamespace(
             to_dict=lambda: {'data': [{'id': params['payment_intent'].replace('pi_', '')}]})
@@ -101,6 +101,26 @@ class PaymentTests(PortalData, TestCase):
         self.assertNotIn('payment_method_types', sent)
         with override_settings(STRIPE_SECRET_KEY=''):
             self.assertEqual(self.order(self.basic).status_code, 503)
+
+    def test_pays_in_dollars(self):
+        order = lambda currency: self.api(self.emp_user).post(
+            '/api/payment/subscription/create/', {'plan_id': self.basic.id, 'currency': currency}, format='json').status_code
+        self.assertEqual((order('USD'), order('EUR'), order(None)), (400, 400, 400))  # no dollar price yet
+        admin, url = self.api(self.admin), f'/dashboard/subscription/plans/{self.basic.id}/'
+        self.assertEqual([admin.put(url, {'price_usd': p}, format='json').status_code for p in (0, 9.99)], [400, 200])
+        self.assertEqual(self.api(self.emp_user).get('/api/payment/subscription/plans/').data[0]['price_usd'], 9.99)
+        self.assertEqual(order('USD'), 201)
+        price = self.gateway.v1.checkout.sessions.create.call_args.kwargs['params']['line_items'][0]['price_data']
+        self.assertEqual((price['currency'], price['unit_amount']), ('usd', 999))
+        self.pay('cs_0')
+        self.verify('cs_0')
+        self.finish()
+        self.buy(self.basic)
+        report = admin.get('/dashboard/salesReport/').data
+        self.assertEqual((report['total_revenue'], report['total_revenue_usd']), (99.99, 9.99))
+        now = timezone.localtime()
+        month = admin.get('/dashboard/subscription-growth/', {'year': now.year}).data[now.strftime('%B').lower()]
+        self.assertEqual((month['payments'], month['payments_usd']), (99.99, 9.99))
 
     def test_pays_in_a_box_on_the_site_when_the_key_is_set(self):
         with override_settings(STRIPE_PUBLISHABLE_KEY='pk_test_x'):
@@ -215,6 +235,13 @@ class PaymentTests(PortalData, TestCase):
         self.assertEqual(self.api(self.emp_user).post(url).data, {'recovered': 0})
         self.assertEqual(self.running().plan, self.basic)
 
+    def test_a_slow_bank_payment_is_not_paid_twice(self):
+        key = self.start(self.basic)
+        self.pages[key].update(status='complete', payment_intent={'status': 'processing'})
+        self.assertEqual(self.order(self.basic).status_code, 409)
+        self.pages[key].update(payment_intent={'status': 'requires_payment_method'})  # the bank said no
+        self.assertEqual(self.order(self.basic).status_code, 201)
+
     def test_a_paid_page_is_found_before_a_new_one_is_opened(self):
         self.pay(self.start(self.basic))
         self.assertEqual(self.order(self.basic).status_code, 409)
@@ -263,4 +290,4 @@ class PaymentTests(PortalData, TestCase):
                          (199.98, 1, 1, 2))
         now = timezone.localtime()
         growth = self.api(self.admin).get('/dashboard/subscription-growth/', {'year': now.year}).data
-        self.assertEqual(growth[now.strftime('%B').lower()], {'no_employers': 1, 'payments': 199.98})
+        self.assertEqual(growth[now.strftime('%B').lower()], {'no_employers': 1, 'payments': 199.98, 'payments_usd': 0})

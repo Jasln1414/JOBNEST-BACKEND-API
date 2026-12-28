@@ -175,7 +175,7 @@ class SubscriptionPlanSerializer(serializers.ModelSerializer):
     """
     class Meta:
         model = SubscriptionPlan
-        fields = ['name', 'description', 'price', 'job_limit', 'duration']
+        fields = ['name', 'description', 'price', 'price_usd', 'job_limit', 'duration']
 
 class PaymentSerializer(serializers.ModelSerializer):
     """
