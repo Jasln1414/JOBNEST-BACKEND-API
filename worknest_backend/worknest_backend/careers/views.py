@@ -8,7 +8,8 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
+from user_account.access import ProfileCompleted
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -52,7 +53,7 @@ def check_data(check):
 
 
 class SkillCheckView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         candidate = candidate_of(request)
@@ -91,7 +92,7 @@ class SkillCheckView(APIView):
 
 
 class PlanView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         """With ?refresh=1 (back from the payment page) Stripe is asked first."""
@@ -116,7 +117,7 @@ class PlanView(APIView):
 
 
 class CheckoutView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         candidate = candidate_of(request)
@@ -138,7 +139,7 @@ class CheckoutView(APIView):
 
 
 class PortalView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         subscription = CandidateSubscription.objects.filter(candidate=candidate_of(request)).first()

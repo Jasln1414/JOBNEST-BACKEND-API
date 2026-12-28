@@ -3,7 +3,8 @@ import logging
 import stripe
 from django.conf import settings
 from rest_framework import status
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAdminUser
+from user_account.access import ProfileCompleted
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -24,7 +25,7 @@ def employer_of(request):
 
 
 class SubscriptionPlansList(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         return Response([
@@ -59,7 +60,7 @@ def order_response(request, employer, plan):
 
 
 class CreateSubscription(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         employer = employer_of(request)
@@ -74,7 +75,7 @@ class CreateSubscription(APIView):
 
 class RenewSubscription(APIView):
     """Buys the plan of an earlier or running subscription again."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         employer = employer_of(request)
@@ -89,7 +90,7 @@ class RenewSubscription(APIView):
 
 class VerifyPayment(APIView):
     """Called when the employer comes back from the payment page. Stripe decides, not the browser."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         payment = Payment.objects.filter(
@@ -120,7 +121,7 @@ class VerifyPayment(APIView):
 
 class RecoverPayments(APIView):
     """Asks Stripe about unfinished payments, for those whose confirmation got lost."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         employer = employer_of(request)

@@ -14,7 +14,8 @@ from Empjob.models import Jobs, ApplyedJobs
 from chat.models import Notifications
 from chat.utils import notify_user
 from Interview import video
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import AllowAny
+from user_account.access import ProfileCompleted
 from Interview.tasks import send_shedule_mail, cancell_shedule_mail, send_acceptance_mail
 import logging
 
@@ -54,7 +55,7 @@ def send_join_link(interview):
 
 
 class InterviewSheduleView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         logger.info("Scheduling interview")
@@ -104,7 +105,7 @@ class InterviewSheduleView(APIView):
     
 
 class getShedulesView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         user = request.user
@@ -129,7 +130,7 @@ class getShedulesView(APIView):
 
 
 class InterviewStatusView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, interview_id):
         action = request.data.get('action')
@@ -205,7 +206,7 @@ class InterviewStatusView(APIView):
 from celery import shared_task # type: ignore
 
 class CancelApplicationView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         user = request.user
@@ -301,7 +302,7 @@ def find_interview(user, interview_id):
 
 class InterviewRoomView(APIView):
     """Everything the browser needs to enter the video room of one interview."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, interview_id):
         user = request.user
@@ -334,7 +335,7 @@ class InterviewRoomView(APIView):
 
 
 class InterviewJoinStatus(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, interview_id):
         interview = find_interview(request.user, interview_id)
@@ -351,7 +352,7 @@ class InterviewJoinStatus(APIView):
 
 class InterviewLinkSend(APIView):
     """Lets the employer send the room link again."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, interview_id):
         interview = find_interview(request.user, interview_id)

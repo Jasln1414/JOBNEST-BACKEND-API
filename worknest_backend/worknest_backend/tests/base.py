@@ -19,10 +19,10 @@ class PortalData:
             self.make_user(n, 'employer') for n in ('emp1', 'emp2'))
         self.cand_user, self.other_cand_user = (
             self.make_user(n, 'candidate') for n in ('cand1', 'cand2'))
-        self.employer = Employer.objects.create(user=self.emp_user, is_approved_by_admin=True)
-        self.other_employer = Employer.objects.create(user=self.other_emp_user, is_approved_by_admin=True)
-        self.candidate = Candidate.objects.create(user=self.cand_user, phone=9876543210)
-        self.other_candidate = Candidate.objects.create(user=self.other_cand_user)
+        self.employer = Employer.objects.create(user=self.emp_user, is_approved_by_admin=True, completed=True)
+        self.other_employer = Employer.objects.create(user=self.other_emp_user, is_approved_by_admin=True, completed=True)
+        self.candidate = Candidate.objects.create(user=self.cand_user, phone=9876543210, completed=True)
+        self.other_candidate = Candidate.objects.create(user=self.other_cand_user, completed=True)
         self.admin = User.objects.create_superuser('Admin', 'admin@example.com', 'Admin-pass-1')
         self.job = Jobs.objects.create(title='Dev', experience='1', employer=self.employer)
         # Saving an application also creates its Approvals row (signal).

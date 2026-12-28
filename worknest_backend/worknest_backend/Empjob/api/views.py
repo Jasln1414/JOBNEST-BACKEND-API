@@ -20,7 +20,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.permissions import AllowAny
+from user_account.access import ProfileCompleted
 
 from django_filters.rest_framework import DjangoFilterBackend # type: ignore
 from django.db import transaction
@@ -65,7 +66,7 @@ def get_csrf_token(request):
 
 
 class PostJob(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         try:
@@ -173,7 +174,7 @@ class PostJob(APIView):
 
 
 class JobUsageView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         logger.info(f"JobUsageView endpoint hit! User ID: {request.user.id}")
@@ -247,7 +248,7 @@ class JobUsageView(APIView):
 class EditJob(APIView):
     """API view to edit an existing job posting."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         
@@ -275,7 +276,7 @@ class EditJob(APIView):
 class ProfileView(APIView):
     """API view to retrieve the user's profile based on their type."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
 
@@ -308,7 +309,7 @@ class ProfileView(APIView):
 class GetJob(APIView):
     """API view to retrieve jobs posted by the authenticated employer."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         
@@ -336,7 +337,7 @@ class GetJob(APIView):
 class GetAllJob(APIView):
     """API view to retrieve all jobs based on user type."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         try:
@@ -372,7 +373,7 @@ class GetAllJob(APIView):
 class GetJobDetail(APIView):
     """API view to retrieve details of a specific job."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request, job_id):
         
@@ -397,7 +398,7 @@ class GetJobDetail(APIView):
 class GetApplyedjob(APIView):
     """API view to retrieve applied jobs for the authenticated candidate."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         
@@ -437,7 +438,7 @@ class GetApplyedjob(APIView):
 class GetApplicationjob(APIView):
     """API view to retrieve applications for jobs posted by the employer."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         
@@ -472,7 +473,7 @@ class StandardResultsSetPagination(PageNumberPagination):
 class GetAllJobsView(generics.ListAPIView):
     """API view to retrieve all active jobs with pagination."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
     queryset = Jobs.objects.select_related('employer').filter(
         active=True
     ).order_by('-posteDate')
@@ -770,7 +771,7 @@ class JobAutocompleteView(APIView):
 class GetJobStatus(APIView):
     """API view to manage job activation/deactivation status."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, job_id):
         
@@ -816,7 +817,7 @@ class GetJobStatus(APIView):
 class SavejobStatus(APIView):
     """API view to manage saving/unsaving jobs for candidates."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, job_id):
         
@@ -871,7 +872,7 @@ class SavejobStatus(APIView):
 class CheckJobSaveStatus(APIView):
     """API view to check if a job is saved by the authenticated candidate."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request, job_id):
        
@@ -898,7 +899,7 @@ class CheckJobSaveStatus(APIView):
 class SavedJobsView(APIView):
     """API view to retrieve saved jobs for the authenticated candidate."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         
@@ -935,7 +936,7 @@ STATUS_NEWS = {
 class ApplicationStatusView(APIView):
     """API view to update the status of a job application."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, job_id):
        
@@ -983,7 +984,7 @@ class ApplicationStatusView(APIView):
 class GetQuestions(APIView):
     """API view to retrieve questions for a specific job."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request, job_id):
         
@@ -999,7 +1000,7 @@ class GetQuestions(APIView):
 class Applyjob(APIView):
     """API view to handle job application submission by candidates."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, job_id):
         
@@ -1057,7 +1058,7 @@ class Applyjob(APIView):
 
 
 class GetApproveView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request, candidate_id, employer_id):
         try:
@@ -1075,7 +1076,7 @@ class GetApproveView(APIView):
 
 class ChatApprovalView(APIView):
     """A candidate asks to chat; the employer approves or rejects."""
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, approvalId):
         action = request.data.get('action')
@@ -1114,7 +1115,7 @@ class ChatApprovalView(APIView):
         return Response({"message": "Approval status updated successfully"}, status=status.HTTP_200_OK)
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([ProfileCompleted])
 def check_application(request, job_id):
     has_applied = ApplyedJobs.objects.filter(job_id=job_id, candidate__user=request.user).exists()
     return Response({"has_applied": has_applied})

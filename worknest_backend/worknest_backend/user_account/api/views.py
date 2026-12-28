@@ -345,8 +345,7 @@ class UserDetails(APIView):
             content = {'data': data, 'user_data': user_data}
         elif user.user_type == 'employer':
             employer = Employer.objects.get(user=user)
-            employer = EmployerSerializer(employer).data
-            user_data = employer
+            user_data = {**EmployerSerializer(employer).data, 'completed': employer.completed}
             content = {'data': data, 'user_data': user_data}
         else:
             content = {'data': data}

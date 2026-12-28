@@ -112,6 +112,7 @@ class LoginTests(PageTests):
             return User.objects.get(pk=user.pk).is_active
 
         self.assertFalse(code_unblocks(self.emp_user))  # approved once
+        Candidate.objects.filter(user=self.other_cand_user).update(completed=False)
         self.assertTrue(code_unblocks(self.other_cand_user))  # a sign-up waiting for its code
         RefreshToken.for_user(self.cand_user)  # logged in once
         self.assertFalse(code_unblocks(self.cand_user))

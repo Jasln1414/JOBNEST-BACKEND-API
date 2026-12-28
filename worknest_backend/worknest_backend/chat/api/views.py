@@ -10,7 +10,7 @@ import logging
 from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from user_account.access import ProfileCompleted
 from django.shortcuts import get_object_or_404
 from django.db.models import Q
 import cloudinary.uploader  # type: ignore
@@ -32,7 +32,7 @@ class ChatMessagesAPIView(APIView):
     """View to retrieve and manage chat messages between a candidate and employer."""
 
    
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request, candidate_id, employer_id):
         """Handle GET request to retrieve chat messages.
@@ -70,7 +70,7 @@ class ChatsView(APIView):
     candidate or an employer.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         """Handle GET request to retrieve user's chat rooms.
@@ -102,7 +102,7 @@ class ChatsView(APIView):
 class NotificationStatusView(APIView):
     """View to mark notifications as read for the authenticated user."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request):
         """Handle POST request to mark notifications as read.
@@ -142,7 +142,7 @@ class NotificationStatusView(APIView):
 class MediaUploadView(generics.CreateAPIView):
     """View to upload media files (images and videos) to Cloudinary."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, *args, **kwargs):
         """Handle POST request to upload media files.
@@ -199,7 +199,7 @@ class NotificationCountView(APIView):
     notifications for a user (candidate or employer).
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def get(self, request):
         """Handle GET request to retrieve unread message count and notifications.
@@ -253,7 +253,7 @@ class NotificationCountView(APIView):
 class MarkMessagesReadView(APIView):
     """View to mark all messages in a chat room as read."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [ProfileCompleted]
 
     def post(self, request, candidate_id, employer_id):
         """Handle POST request to mark messages as read.

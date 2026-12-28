@@ -43,6 +43,16 @@ class AccountTests(PortalData, TestCase):
         self.assertEqual(self.post('reset_password/', password='Again-1', **data).status_code, 400)
         self.assertTrue(self.password_is('New-pass-1'))
 
+    def test_admin_can_reset_a_forgotten_password(self):
+        email = self.admin.email
+        self.assertEqual(self.post('forgot_pass/', email=email).status_code, 200)
+        self.assertEqual(mail.outbox[-1].to, [email])
+        token = self.post('verify-otp/', email=email, otp=self.last_code()).data['reset_token']
+        self.assertEqual(
+            self.post('reset_password/', email=email, password='New-admin-1', reset_token=token).status_code, 200)
+        self.assertEqual(self.post('admin/login/', email=email, password='Admin-pass-1').status_code, 400)
+        self.assertEqual(self.post('admin/login/', email=email, password='New-admin-1').status_code, 200)
+
     def test_token_cannot_reset_someone_else(self):
         token = self.reset_token()
         response = self.post('reset_password/', email=self.admin.email, password='Hacked-1', reset_token=token)

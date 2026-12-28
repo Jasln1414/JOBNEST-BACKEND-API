@@ -1,4 +1,5 @@
-"""Who may hold a login."""
+"""Who may hold a login, and who may use the site with it."""
+from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.token_blacklist.models import OutstandingToken
 
 from .models import Candidate, Employer
@@ -11,6 +12,20 @@ def may_have_token(user):
     if user.user_type != 'employer' or user.is_superuser:
         return True
     return Employer.objects.filter(user=user, is_approved_by_admin=True).exists()
+
+
+class ProfileCompleted(IsAuthenticated):
+    """Signed in, and a candidate or employer has filled in their profile. Admins have none."""
+    message = 'Please complete your profile first.'
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        user = request.user
+        profile = {'candidate': Candidate, 'employer': Employer}.get(user.user_type)
+        if user.is_superuser or profile is None:
+            return True
+        return profile.objects.filter(user=user, completed=True).exists()
 
 
 def was_used_before(user):
