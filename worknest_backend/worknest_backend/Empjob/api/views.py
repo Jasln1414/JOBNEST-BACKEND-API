@@ -257,8 +257,9 @@ class EditJob(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        serializer = PostJobSerializer(instance=job, data=request.data,
-                                      partial=True)
+        # The questions stay as they were: candidates have already answered them.
+        changes = {name: value for name, value in request.data.items() if name != 'questions'}
+        serializer = PostJobSerializer(instance=job, data=changes, partial=True)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)

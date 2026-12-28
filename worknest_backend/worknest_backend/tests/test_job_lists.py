@@ -49,6 +49,9 @@ class JobListTests(PortalData, TestCase):
             '/api/empjob/editJob/', {'jobId': self.job.id, 'title': 'x' * 61})
         self.assertEqual(response.status_code, 400)
         self.assertIn('title', response.data['message'])
+        response = self.api(self.emp_user).post(
+            '/api/empjob/editJob/', {'jobId': self.job.id, 'title': 'New', 'questions': [{'text': 'a'}, {}]}, format='json')
+        self.assertEqual((response.status_code, response.data['title']), (200, 'New'))
 
     def test_admin_list_counts_applications(self):
         data = self.api(self.admin).get('/dashboard/admin/jobs/').data
