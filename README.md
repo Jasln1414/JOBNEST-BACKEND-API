@@ -4,7 +4,7 @@
 
 The API of WorkNest, a job portal for candidates, employers and admins, built with Django and Django REST Framework.
 The website is in [JOBNEST-FRONTEND](https://github.com/Jasln1414/JOBNEST-FRONTEND), with a
-[demo video](https://cdn.jsdelivr.net/gh/Jasln1414/JOBNEST-FRONTEND@main/docs/worknest-demo.mp4).
+[demo video](https://cdn.jsdelivr.net/gh/Jasln1414/JOBNEST-FRONTEND@2256aebb3b73016371e56916ba865da5c2b7db03/docs/worknest-demo.mp4).
 
 ## Features
 
@@ -13,7 +13,7 @@ The website is in [JOBNEST-FRONTEND](https://github.com/Jasln1414/JOBNEST-FRONTE
 - Applications with a full status history, saved jobs, private resumes and notifications
 - Live chat (Django Channels) and video interviews (ZEGOCLOUD)
 - Resume check: compares a resume with a job, by keywords or with Claude
-- Employer plans and a candidate plans, paid with Stripe
+- Employer plans and candidate plans, paid with Stripe
 
 ## Run it on your computer
 
