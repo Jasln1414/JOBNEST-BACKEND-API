@@ -33,7 +33,7 @@ from .serializer import (
 )
 from user_account.models import Employer, Candidate, User
 from careers.resume import own_skills
-from Empjob import search
+from Empjob import places, search
 from Empjob.models import Jobs, Question, Answer, ApplyedJobs, SavedJobs, Approvals
 from payment.models import EmployerSubscription
 from payment.services import expire, running_subscriptions
@@ -577,15 +577,30 @@ class JobSearchView(APIView):
         sort_by = params.get('sort_by')
         paginator = self.pagination_class()
         words = search.Query((params.get('q') or params.get('search') or '').strip())
-        place = search.Query(params.get('location', '').strip(), field='search_place')
-        jobs = place.filter(words.filter(apply_job_filters(self.jobs(), params)))
+        typed_place = params.get('location', '').strip()
+        place = search.Query(typed_place, field='search_place')
+        spot = places.find(typed_place)
+        correction = None if spot else place.correction
+        # A real city is never "corrected" to another one that has jobs: "Brandon" is not "Brendan"
+        in_text = Q() if spot and place.correction else place.condition()
+        spot = spot or places.find(place.shown)
+        in_place = in_text | Q(**spot.of_jobs()) if spot else in_text
+        jobs = words.filter(apply_job_filters(self.jobs(), params))
+        # A known city and a distance: every job around it. Else the jobs with this place in their text.
+        around = bool(spot and spot.city and radius is not None and not has_place)
+        if not around and typed_place:
+            jobs = jobs.filter(in_place)
         order = self.ORDERS.get(sort_by, self.ORDERS['latest'])
         if words.patterns and sort_by not in self.ORDERS:
             jobs, order = jobs.annotate(match=words.score()), ('-match', *order)
         jobs = jobs.order_by(*order)
-        if has_place:
+        if around:
+            lat, lng = spot.lat, spot.lng
+        if has_place or around:
             radius = self.default_radius if radius is None else radius
             found = jobs_near(jobs, lat, lng, radius)
+            if around:  # jobs that name the city but have no map position
+                found += jobs_near(jobs.filter(in_place, latitude=None), lat, lng, None)
             if sort_by == 'distance' or (radius is not None and sort_by not in self.ORDERS):
                 found.sort(key=lambda pair: (pair[1] is None, pair[1] or 0))
             # Only the jobs on this page are loaded in full.
@@ -599,7 +614,10 @@ class JobSearchView(APIView):
         serializer = SearchSerializer(page, many=True, context={'request': request})
         response = paginator.get_paginated_response(serializer.data)
         # Shown as: Showing results for "python developer"
-        response.data['corrected'] = {'search': words.correction, 'location': place.correction}
+        response.data['corrected'] = {'search': words.correction, 'location': correction}
+        # Shown as: Within 50 km of Tampa, Florida
+        centre = spot if around else places.nearest(lat, lng) if has_place and radius is not None else None
+        response.data['around'] = centre and centre.name
         return response
 
 
@@ -676,11 +694,16 @@ class JobAutocompleteView(APIView):
             cities = active_jobs.filter(
                 Q(city__icontains=query) | Q(location__icontains=query)
             ).values_list('city', 'location').distinct()[:20]
-            places = [
+            job_places = [
                 place for pair in cities for place in pair
                 if place and query.lower() in place.lower()
             ]
-            for place in list(dict.fromkeys(places))[:3]:
+            found_places = list(dict.fromkeys(job_places))[:3]
+            if request.query_params.get('cities'):  # the location field also offers cities without a job
+                cities = places.suggest(query)
+                # "Tampa, FL" of a job is already offered as "Tampa, Florida"
+                found_places = cities + [name for name in found_places if getattr(places.find(name), 'name', name) not in cities]
+            for place in found_places:
                 suggestions.append({'type': 'location', 'value': place})
 
             # 4. Product-based tag suggestion

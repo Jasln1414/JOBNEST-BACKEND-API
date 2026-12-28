@@ -10,6 +10,7 @@ The website is in [JOBNEST-FRONTEND](https://github.com/Jasln1414/JOBNEST-FRONTE
 
 - Sign-up with email codes or Google; JWT login for candidates, employers and admins
 - Jobs with screening questions (written, one choice, several choices, yes/no, number); search by text, location, distance and filters
+- Cities of the USA and India are found on the map by name (city data: [GeoNames](https://www.geonames.org), CC BY 4.0)
 - Applications with a full status history, saved jobs, private resumes and notifications
 - Live chat (Django Channels) and video interviews (ZEGOCLOUD)
 - Resume check: compares a resume with a job, by keywords or with Claude

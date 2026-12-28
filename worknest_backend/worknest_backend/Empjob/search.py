@@ -206,11 +206,13 @@ class Query:
         # The correction may be another name too: "bangalor" -> "bangalore" -> "bengaluru".
         return f" {stem(_WORD.findall(same_names(meant))[0])} "
 
+    def condition(self):
+        """Every word is in the job."""
+        return Q(*((f'{self.field}__contains', pattern) for pattern in self.patterns))
+
     def filter(self, jobs):
         """Jobs that have every word."""
-        for pattern in self.patterns:
-            jobs = jobs.filter(**{f'{self.field}__contains': pattern})
-        return jobs
+        return jobs.filter(self.condition())
 
     def score(self):
         """Words in the title count most, then the place, then the rest of the job."""

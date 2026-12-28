@@ -5,7 +5,7 @@ from django.db import models
 from user_account.models import Employer,Candidate
 from django.utils import timezone
 
-from . import search
+from . import places, search
 # Create your models here.
 
 class Jobs(models.Model):
@@ -43,9 +43,10 @@ class Jobs(models.Model):
     def save(self, *args, update_fields=None, **kwargs):
         # Closing a job, for example, does not change its words.
         if update_fields is None or not {'active', 'latitude', 'longitude'}.issuperset(update_fields):
+            places.fill(self)
             search.fill(self)
             if update_fields is not None:
-                update_fields = {*update_fields, *search.FIELDS}
+                update_fields = {*update_fields, *places.FIELDS, *search.FIELDS}
         super().save(*args, update_fields=update_fields, **kwargs)
 
     @property

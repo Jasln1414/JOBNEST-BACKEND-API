@@ -12,6 +12,7 @@ import logging
 import os
 
 from Empjob.models import Jobs, Question, Answer, ApplicationUpdate, ApplyedJobs, SavedJobs, Approvals
+from Empjob import places
 from Empjob.search import FIELDS as SEARCH_FIELDS
 from user_account.files import ResumeLinkMixin
 from user_account.models import Employer, Candidate, Education
@@ -114,6 +115,12 @@ class PostJobSerializer(serializers.ModelSerializer):
             Question.objects.create(job=job, **question_data)
 
         return job
+
+    def update(self, job, validated_data):
+        """A job that moves to another place loses its old map position; saving finds the new one."""
+        if validated_data.get('location', job.location) != job.location:
+            validated_data = {**dict.fromkeys(places.FIELDS), **validated_data}
+        return super().update(job, validated_data)
 
 
 class EmployerSerializer(serializers.ModelSerializer):

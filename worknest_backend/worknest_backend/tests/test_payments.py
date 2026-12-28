@@ -267,6 +267,14 @@ class PaymentTests(PortalData, TestCase):
         self.buy(self.premium)
         self.assertEqual(post(), 201)
 
+    def test_a_posted_job_is_on_the_map(self):
+        self.buy(self.basic)
+        data = {'title': 'Cook', 'location': 'Tampa, FL', 'lpa': '$20-$30/hour', 'jobtype': 'Full Time', 'jobmode': 'On Site',
+                'experience': '1', 'about': 'a', 'responsibility': 'r', 'questions': []}
+        self.assertEqual(self.api(self.emp_user).post('/api/empjob/postjob/', data, format='json').status_code, 201)
+        near = self.client.get('/api/empjob/search/', {'lat': 27.95, 'lng': -82.46, 'radius': 10}).json()['results']
+        self.assertEqual([(job['title'], job['lpa'], job['country']) for job in near], [('Cook', '$20-$30/hour', 'USA')])
+
     def test_admin_edits_and_deletes_plans(self):
         admin = self.api(self.admin)
         url = f'/dashboard/subscription/plans/{self.basic.id}/'
