@@ -61,6 +61,15 @@ class SmartSearchTests(PortalData, TestCase):
         self.assertEqual(self.find('python nurse'), [])
         self.assertEqual(self.find('pyth'), ['Python Developer', 'Office Manager'])
 
+    def test_indian_cities_and_job_words(self):
+        for title, city, text in (
+                ('Customer Support Executive', 'Vizag', 'customer care visakhapatnam'), ('Chef', 'Trichy', 'cook tiruchirappalli'),
+                ('Front Office Staff', 'New Delhi', 'receptionist delhi'), ('Office Admin', 'Ooty', 'administrator ooty'),
+                ('Salesman', 'Baroda', 'sales vadodara'), ('Tele Caller', 'Pune', 'telecalling poona')):
+            self.add(title, city=city, about='MS Excel')
+            self.assertEqual(self.find(text), [title], text)
+        self.assertEqual(len(self.find('excel')), 6)
+
     def test_best_match_first_unless_another_order_is_chosen(self):
         self.assertEqual(self.find('python'), ['Python Developer', 'Office Manager'])
         self.assertEqual(self.find('python', sort_by='latest'), ['Office Manager', 'Python Developer'])
